@@ -348,7 +348,13 @@ function saveCustomAccessibilityProfile() {
 }
 
 function refreshAccessibilityAssessments() {
-    if (appState.selectedRoadInfo) {
+    const target = getAccessibilityRefreshTarget({
+        mode: appState.mode,
+        hasSelectedRoad: Boolean(appState.selectedRoadInfo && Array.isArray(appState.selectedRoadInfo.segments)),
+        hasRoutes: appState.routesData.length > 0
+    });
+
+    if (target === 'road') {
         const road = appState.selectedRoadInfo;
         displayStats(road.segments, {
             title: road.name,
@@ -365,7 +371,7 @@ function refreshAccessibilityAssessments() {
         return;
     }
 
-    if (appState.routesData.length > 0) {
+    if (target === 'routes') {
         classifyAndLabelRoutes();
         const selectedRoute = appState.routesData[appState.selectedRouteIndex];
         if (!selectedRoute) return;
@@ -622,6 +628,7 @@ function initUI() {
         document.getElementById('route-controls-sticky').style.display = 'block';
         document.querySelector('.panel-content').scrollTop = 0;
         appState.mode = 'route';
+        appState.selectedRoadInfo = null;
         clearMapGraphics();
         hideStats();
         clearNarrowRoadsAnalysis();
@@ -637,6 +644,7 @@ function initUI() {
         document.getElementById('route-controls-sticky').style.display = 'none';
         document.querySelector('.panel-content').scrollTop = 0;
         appState.mode = 'narrow';
+        appState.selectedRoadInfo = null;
         clearMapGraphics();
         hideStats();
         clearNarrowRoadsAnalysis();
@@ -1697,28 +1705,39 @@ function applyRouteConstraints() {
         // Remove old constraint badges
         const oldBadge = card.querySelector('.constraint-badge');
         if (oldBadge) oldBadge.remove();
-        
-        const isTooNarrow = minWidthFilter > 2 && route.minWidth < minWidthFilter;
-        const isTooSteep = maxSlopeFilter < 25 && route.maxAbsSlope > maxSlopeFilter;
-        
+
+        const evaluation = evaluateAdvancedRouteFilters({
+            minWidth: route.minWidth,
+            maxAbsSlope: route.maxAbsSlope,
+            minWidthFilter,
+            maxSlopeFilter
+        });
+
+        card.style.removeProperty('opacity');
+        card.style.removeProperty('border-left');
+        if (evaluation.status === 'inactive') return;
+
         const badgeSpan = document.createElement('span');
         badgeSpan.className = 'route-badge constraint-badge';
-        
-        if (isTooNarrow || isTooSteep) {
+
+        if (evaluation.status === 'fail') {
             card.style.opacity = '0.55';
             card.style.borderLeft = '4px solid #ef4444';
-            
-            let reason = [];
-            if (isTooNarrow) reason.push(`Dar (${route.minWidth.toFixed(1)}m)`);
-            if (isTooSteep) reason.push(`Dik (%${route.maxAbsSlope.toFixed(1)})`);
-            
+
             badgeSpan.style.backgroundColor = 'rgba(239, 68, 68, 0.15)';
             badgeSpan.style.color = '#f87171';
-            badgeSpan.textContent = `Gelişmiş filtre: ${reason.join(', ')}`;
+            badgeSpan.textContent = `Gelişmiş filtre: ${evaluation.reasons.join(', ')}`;
+        } else if (evaluation.status === 'unknown') {
+            card.style.opacity = '0.85';
+            card.style.borderLeft = '4px solid rgba(156, 163, 175, 0.55)';
+
+            badgeSpan.style.backgroundColor = 'rgba(156, 163, 175, 0.12)';
+            badgeSpan.style.color = '#cbd5e1';
+            badgeSpan.textContent = `Gelişmiş filtre: ${evaluation.reasons.join(', ')}`;
         } else {
             card.style.opacity = '1';
             card.style.borderLeft = '4px solid #10b981';
-            
+
             badgeSpan.style.backgroundColor = 'rgba(16, 185, 129, 0.15)';
             badgeSpan.style.color = '#34d399';
             badgeSpan.textContent = 'Gelişmiş filtre uygun';
@@ -2017,13 +2036,19 @@ function displayStats(segments, metadata, isRoute = false) {
     
     // 2. Width
     widthVal.textContent = Number.isFinite(metadata.width) ? metadata.width.toFixed(1) : '-';
-    widthDetail.textContent = `Şerit sayısı: ${metadata.lanes} · ${getWidthConfidenceLabel(metadata.widthConfidence)}`;
-    
+
     const minW = metadata.minWidth !== undefined ? metadata.minWidth : metadata.width;
     const maxW = metadata.maxWidth !== undefined ? metadata.maxWidth : metadata.width;
+    widthDetail.textContent = formatWidthConfidenceText({
+        widthConfidence: metadata.widthConfidence,
+        width: metadata.width,
+        minWidth: minW,
+        maxWidth: maxW
+    });
+
     const rangeEl = document.getElementById('stat-width-range');
     if (rangeEl) {
-        rangeEl.textContent = `Tahmini aralık: ${minW.toFixed(1)}m - ${maxW.toFixed(1)}m`;
+        rangeEl.textContent = `Şerit sayısı: ${metadata.lanes ?? '-'}`;
     }
     
     // 3. Slope stats

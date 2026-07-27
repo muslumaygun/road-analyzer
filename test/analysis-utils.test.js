@@ -12,9 +12,12 @@ const {
     createNominatimRequestManager,
     createRateLimitedRequestQueue,
     evaluateAccessibility,
+    evaluateAdvancedRouteFilters,
     formatCoordinateFallback,
+    formatWidthConfidenceText,
     findFlattestRouteIndex,
     getAccessibilityProfile,
+    getAccessibilityRefreshTarget,
     getReverseGeocodingCacheKey,
     normalizeGeocodingQuery,
     parseAccessibilityProfileId,
@@ -531,4 +534,116 @@ test('unknown stored profile id resolves to the safe default', () => {
 
     assert.equal(parseAccessibilityProfileId('old-profile', validIds, 'caravan'), 'caravan');
     assert.equal(parseAccessibilityProfileId('custom', validIds, 'caravan'), 'custom');
+});
+
+test('route mode refresh target wins over a stale selected road', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasSelectedRoad: true,
+        hasRoutes: true
+    }), 'routes');
+});
+
+test('click mode refresh target selects a valid road over route data', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'click',
+        hasSelectedRoad: true,
+        hasRoutes: true
+    }), 'road');
+});
+
+test('narrow mode does not refresh a stale road or route result', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'narrow',
+        hasSelectedRoad: true,
+        hasRoutes: true
+    }), 'none');
+});
+
+test('both advanced route filters at their unlimited values are inactive', () => {
+    assert.deepEqual(evaluateAdvancedRouteFilters({
+        minWidth: 1,
+        maxAbsSlope: 100,
+        minWidthFilter: 2,
+        maxSlopeFilter: 25
+    }), { status: 'inactive', reasons: [] });
+});
+
+test('active width filter passes when route width is sufficient', () => {
+    assert.equal(evaluateAdvancedRouteFilters({
+        minWidth: 4,
+        maxAbsSlope: 100,
+        minWidthFilter: 3,
+        maxSlopeFilter: 25
+    }).status, 'pass');
+});
+
+test('active slope filter is unknown when route slope data is missing', () => {
+    const result = evaluateAdvancedRouteFilters({
+        minWidth: 4,
+        maxAbsSlope: null,
+        minWidthFilter: 2,
+        maxSlopeFilter: 10
+    });
+
+    assert.equal(result.status, 'unknown');
+    assert.deepEqual(result.reasons, ['eğim verisi yok']);
+});
+
+test('active slope filter fails when route slope exceeds the limit', () => {
+    assert.equal(evaluateAdvancedRouteFilters({
+        minWidth: 4,
+        maxAbsSlope: 12,
+        minWidthFilter: 2,
+        maxSlopeFilter: 10
+    }).status, 'fail');
+});
+
+test('one failed active advanced filter makes the combined result fail', () => {
+    const result = evaluateAdvancedRouteFilters({
+        minWidth: 2.5,
+        maxAbsSlope: 5,
+        minWidthFilter: 3,
+        maxSlopeFilter: 10
+    });
+
+    assert.equal(result.status, 'fail');
+    assert.equal(result.reasons.length, 1);
+});
+
+test('inactive advanced filters do not produce a green pass state for failing route data', () => {
+    const result = evaluateAdvancedRouteFilters({
+        minWidth: 1,
+        maxAbsSlope: 100,
+        minWidthFilter: 2,
+        maxSlopeFilter: 25
+    });
+
+    assert.equal(result.status, 'inactive');
+});
+
+test('measured width confidence text uses the OSM label', () => {
+    assert.equal(formatWidthConfidenceText({
+        widthConfidence: 'measured',
+        width: 3.5,
+        minWidth: 3.5,
+        maxWidth: 3.5
+    }), 'OSM genişlik etiketi: 3,5 m');
+});
+
+test('estimated width confidence text uses the estimated range', () => {
+    assert.equal(formatWidthConfidenceText({
+        widthConfidence: 'estimated',
+        minWidth: 4.5,
+        maxWidth: 10
+    }), 'Tahmini aralık: 4,5 m - 10,0 m');
+});
+
+test('unknown width confidence text does not invent a measurement', () => {
+    assert.equal(formatWidthConfidenceText({
+        widthConfidence: 'unknown',
+        width: null,
+        minWidth: null,
+        maxWidth: null
+    }), 'Genişlik verisi yok');
 });

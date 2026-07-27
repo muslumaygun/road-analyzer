@@ -414,6 +414,77 @@ function evaluateAccessibility({ profile, minWidth, maxAbsSlope, widthConfidence
     };
 }
 
+function getAccessibilityRefreshTarget({ mode, hasSelectedRoad, hasRoutes } = {}) {
+    if (mode === 'click' && hasSelectedRoad) return 'road';
+    if (mode === 'route' && hasRoutes) return 'routes';
+    return 'none';
+}
+
+function evaluateAdvancedRouteFilters({ minWidth, maxAbsSlope, minWidthFilter, maxSlopeFilter } = {}) {
+    const widthLimit = finiteAccessibilityNumber(minWidthFilter);
+    const slopeLimit = finiteAccessibilityNumber(maxSlopeFilter);
+    const widthFilterActive = widthLimit !== null && widthLimit > 2;
+    const slopeFilterActive = slopeLimit !== null && slopeLimit < 25;
+
+    if (!widthFilterActive && !slopeFilterActive) {
+        return { status: 'inactive', reasons: [] };
+    }
+
+    let hasFailure = false;
+    let hasUnknown = false;
+    const reasons = [];
+
+    if (widthFilterActive) {
+        const width = finiteAccessibilityNumber(minWidth);
+        if (width === null || width <= 0) {
+            hasUnknown = true;
+            reasons.push('genişlik verisi yok');
+        } else if (width < widthLimit) {
+            hasFailure = true;
+            reasons.push(`genişlik filtresi: ${formatAccessibilityNumber(widthLimit)} m altında`);
+        }
+    }
+
+    if (slopeFilterActive) {
+        const slope = finiteAccessibilityNumber(maxAbsSlope);
+        if (slope === null) {
+            hasUnknown = true;
+            reasons.push('eğim verisi yok');
+        } else if (Math.abs(slope) > slopeLimit) {
+            hasFailure = true;
+            reasons.push(`eğim filtresi: %${formatAccessibilityNumber(slopeLimit)} üzerinde`);
+        }
+    }
+
+    return {
+        status: hasFailure ? 'fail' : hasUnknown ? 'unknown' : 'pass',
+        reasons
+    };
+}
+
+function formatWidthConfidenceText({ widthConfidence, width, minWidth, maxWidth } = {}) {
+    const numericWidth = finiteAccessibilityNumber(width);
+    const numericMinWidth = finiteAccessibilityNumber(minWidth);
+    const numericMaxWidth = finiteAccessibilityNumber(maxWidth);
+
+    if (widthConfidence === 'measured') {
+        const measuredWidth = numericWidth ?? numericMinWidth ?? numericMaxWidth;
+        return measuredWidth === null
+            ? 'Genişlik verisi yok'
+            : `OSM genişlik etiketi: ${formatAccessibilityNumber(measuredWidth)} m`;
+    }
+
+    if (widthConfidence === 'estimated') {
+        const lowerWidth = numericMinWidth ?? numericWidth ?? numericMaxWidth;
+        const upperWidth = numericMaxWidth ?? numericWidth ?? numericMinWidth;
+        return lowerWidth === null || upperWidth === null
+            ? 'Genişlik verisi yok'
+            : `Tahmini aralık: ${formatAccessibilityNumber(lowerWidth)} m - ${formatAccessibilityNumber(upperWidth)} m`;
+    }
+
+    return 'Genişlik verisi yok';
+}
+
 function normalizeGeocodingQuery(query) {
     return String(query).trim().toLocaleLowerCase('en-US');
 }
@@ -511,9 +582,12 @@ if (typeof module !== 'undefined' && module.exports) {
         createRateLimitedRequestQueue,
         DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
         evaluateAccessibility,
+        evaluateAdvancedRouteFilters,
         formatCoordinateFallback,
+        formatWidthConfidenceText,
         findFlattestRouteIndex,
         getAccessibilityProfile,
+        getAccessibilityRefreshTarget,
         getReverseGeocodingCacheKey,
         normalizeGeocodingQuery,
         parseAccessibilityProfileId,
@@ -533,9 +607,12 @@ if (typeof module !== 'undefined' && module.exports) {
         createRateLimitedRequestQueue,
         DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
         evaluateAccessibility,
+        evaluateAdvancedRouteFilters,
         formatCoordinateFallback,
+        formatWidthConfidenceText,
         findFlattestRouteIndex,
         getAccessibilityProfile,
+        getAccessibilityRefreshTarget,
         getReverseGeocodingCacheKey,
         normalizeGeocodingQuery,
         parseAccessibilityProfileId,
