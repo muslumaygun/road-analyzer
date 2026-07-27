@@ -1,0 +1,20 @@
+# YolAnaliz (Road Analyzer)
+
+> YolAnaliz is a Single Page Application (SPA) and Progressive Web App (PWA) that analyzes street widths, elevation profiles (slope percentages), surface types, and alternative routes for vehicles, pedestrians, and cyclists using OpenStreetMap (OSM), Overpass API, and OSRM routing.
+
+## Main Architecture & Files
+
+- [index.html](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/index.html): Main Single Page Application structure including sidebar controls, transportation mode selector (Car, Walking, Bicycle, Transit), Smart Route Constraint filters (min width slider, max slope slider), statistics dashboard, and Leaflet map container.
+- [app.js](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/app.js): Core JavaScript module handling Leaflet/Google Maps integration, Overpass API queries for street geometries, Open-Meteo elevation profile calculation, OSRM routing engine integration (`routed-car`, `routed-foot`, `routed-bike`), viewport narrow road analysis, and Chart.js elevation profile rendering.
+- [styles.css](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/styles.css): Complete dark mode styling, responsive mobile bottom-sheet drawer layouts, glassmorphism UI components, and badge indicators.
+- [sw.js](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/sw.js): Service Worker script for offline PWA caching.
+- [manifest.json](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/manifest.json): Web App Manifest metadata for PWA installation.
+- [README.md](https://raw.githubusercontent.com/muslumaygun/road-analyzer/main/README.md): Human-readable setup and technical overview document.
+
+## Tech Stack
+- Frontend: Vanilla JavaScript (ES6+), HTML5, CSS3
+- Mapping Libraries: Leaflet.js, Google Maps JavaScript API (Optional)
+- Geocoding & Routing: Nominatim OSM, OSRM (Open Source Routing Machine), Overpass API
+- Elevation Data: Open-Meteo API
+- Charting: Chart.js
+- Icons: Lucide Icons
