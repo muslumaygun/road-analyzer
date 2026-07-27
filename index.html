@@ -3,28 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <script>
-        // Force unregister service workers and clear caches once to bypass aggressive caching
-        if (!sessionStorage.getItem('ra_cache_cleared')) {
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.getRegistrations().then(registrations => {
-                    for (let reg of registrations) {
-                        reg.unregister();
-                    }
-                });
-            }
-            if ('caches' in window) {
-                caches.keys().then(keys => {
-                    Promise.all(keys.map(k => caches.delete(k))).then(() => {
-                        sessionStorage.setItem('ra_cache_cleared', 'true');
-                        window.location.reload();
-                    });
-                });
-            } else {
-                sessionStorage.setItem('ra_cache_cleared', 'true');
-                window.location.reload();
-            }
-        }
-
         window.onerror = function(message, source, lineno, colno, error) {
             let errDiv = document.getElementById('debug-error-console');
             if (!errDiv) {
@@ -33,7 +11,15 @@
                 errDiv.style = 'position: fixed; top: 0; left: 0; width: 100%; background: rgba(239, 68, 68, 0.95); color: white; padding: 10px; z-index: 99999; font-family: monospace; font-size: 12px; max-height: 150px; overflow-y: auto; box-shadow: 0 4px 10px rgba(0,0,0,0.5);';
                 document.body.appendChild(errDiv);
             }
-            errDiv.innerHTML += `<div><strong>Hata:</strong> ${message} <br><small>Dosya: ${source} (Satır: ${lineno})</small></div><hr style="border-color: rgba(255,255,255,0.2); margin: 5px 0;">`;
+            const entry = document.createElement('div');
+            entry.textContent = `Hata: ${message}\nDosya: ${source} (Satır: ${lineno})`;
+            entry.style.whiteSpace = 'pre-wrap';
+            errDiv.appendChild(entry);
+
+            const separator = document.createElement('hr');
+            separator.style.borderColor = 'rgba(255,255,255,0.2)';
+            separator.style.margin = '5px 0';
+            errDiv.appendChild(separator);
             return false;
         };
     </script>
@@ -156,7 +142,7 @@
                 <div class="constraints-section" style="margin-top: 12px; padding: 14px; border-radius: 10px; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(59, 130, 246, 0.03); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);">
                     <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px; cursor: pointer;" id="toggle-constraints-btn">
                         <i data-lucide="sliders" style="width: 16px; height: 16px; color: #3b82f6;"></i>
-                        <h4 style="margin: 0; font-size: 0.88rem; font-weight: 600; color: #fff; letter-spacing: 0.3px;">Akıllı Rota Kısıtlayıcı</h4>
+                        <h4 style="margin: 0; font-size: 0.88rem; font-weight: 600; color: #fff; letter-spacing: 0.3px;">Rota Uygunluk Filtresi</h4>
                         <i data-lucide="chevron-down" id="constraints-arrow" style="width: 14px; height: 14px; margin-left: auto; color: #9ca3af; transition: transform 0.2s; transform: rotate(180deg);"></i>
                     </div>
                     <div id="constraints-body" style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px;">
@@ -212,7 +198,7 @@
                     
                     <div class="route-alternatives" id="narrow-roads-container" style="display: none; margin-top: 20px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                            <h3 style="margin-bottom: 0;">Bölgedeki En Dar Yollar</h3>
+                            <h3 style="margin-bottom: 0;">Bölgedeki Tahmini Dar Yollar</h3>
                             <button class="btn btn-secondary" id="clear-narrow-roads-btn" style="padding: 4px 8px; font-size: 0.75rem;">Temizle</button>
                         </div>
                         <div class="alternatives-list" id="narrow-roads-list">
@@ -239,13 +225,13 @@
                         </div>
                         
                         <div class="stat-card">
-                            <span class="stat-label">Ortalama Genişlik</span>
+                            <span class="stat-label">Ortalama Tahmini Genişlik</span>
                             <div class="stat-value-group">
                                 <span class="stat-value" id="stat-width">-</span>
                                 <span class="stat-unit">m</span>
                             </div>
                             <span class="stat-sub" id="stat-width-detail">Şerit sayısı: -</span>
-                            <span class="stat-sub" id="stat-width-range" style="display: block; margin-top: 4px; color: var(--text-secondary); font-weight: 500;">En Dar: -m | En Geniş: -m</span>
+                            <span class="stat-sub" id="stat-width-range" style="display: block; margin-top: 4px; color: var(--text-secondary); font-weight: 500;">Tahmini aralık: -m - -m</span>
                             <i data-lucide="scaling" class="card-bg-icon"></i>
                         </div>
 
@@ -372,7 +358,7 @@
                                 <i data-lucide="eye"></i>
                             </button>
                         </div>
-                        <p class="help-text">API anahtarınız sadece tarayıcınızın yerel depolama alanında (localStorage) saklanır, hiçbir harici sunucuya iletilmez.</p>
+                        <p class="help-text">Anahtar yalnızca bu tarayıcıda saklanır. Güvenlik için Google Cloud üzerinde alan adı ve API kısıtlamaları uygulanmalıdır.</p>
                     </div>
 
                     <div class="form-group">
@@ -397,6 +383,9 @@
     <!-- Leaflet JS for Fallback Map -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     
+    <!-- Shared analysis helpers -->
+    <script src="analysis-utils.js"></script>
+
     <!-- Main Application JS -->
     <script src="app.js"></script>
 

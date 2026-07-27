@@ -1,34 +1,34 @@
 # Yol Genişliği & Eğim Analiz Haritası (Road Analyzer)
 
-Bu proje, harita üzerinde yolların fiziksel genişliklerini ve eğim (yükseklik profili) verilerini analiz edip görselleştiren premium, dinamik bir Single Page Application (Tek Sayfa Web Uygulaması) ve Progressive Web App (PWA) ürünüdür.
+Bu proje, harita üzerinde yolların tahmini genişliklerini ve eğim (yükseklik profili) verilerini analiz edip görselleştiren dinamik bir Single Page Application (Tek Sayfa Web Uygulaması) ve PWA arayüzüdür.
 
 ## Özellikler
 
 1. **Çift Harita Motoru**:
    - **OpenStreetMap (Leaflet.js)**: Tamamen ücretsiz, kurulum ve API anahtarı gerektirmeden çalışan varsayılan harita modu.
    - **Google Maps**: API anahtarı girildiğinde etkinleşen; Uydu, Arazi (Terrain) ve Yol katmanlarını destekleyen premium harita modu.
-2. **Güvenli API Anahtarı Yönetimi**: Google Maps API anahtarınız doğrudan kodun içine gömülmez, tarayıcınızın **Yerel Depolama (LocalStorage)** alanında güvenle saklanır.
+2. **API Anahtarı Yönetimi**: Anahtar yalnızca bu tarayıcıda saklanır. Güvenlik için Google Cloud üzerinde alan adı ve API kısıtlamaları uygulanmalıdır.
 3. **Akıllı Yol Analizi (Click Mode)**: Harita üzerinde herhangi bir yola tıkladığınızda:
    - Yolun koordinatları Overpass API ile çözümlenir.
    - Her segmentin yüksekliği Open-Meteo API ile çekilerek anlık eğimleri hesaplanır.
    - Yol genişliği ve şerit sayısı OSM etiketlerine veya akıllı varsayılanlara göre tahmin edilir.
    - Yol çizgisi eğim durumuna göre renklendirilir (Yeşil: Düz, Sarı: Hafif Eğim, Kırmızı: Dik, Koyu Kırmızı: Çok Dik).
-4. **Akıllı Alternatif Rotalar (Route Mode)**: Haritada Başlangıç (A) ve Bitiş (B) noktaları seçildiğinde:
+4. **Alternatif Rotalar (Route Mode)**: Haritada Başlangıç (A) ve Bitiş (B) noktaları seçildiğinde:
    - Rota alternatifleri sorgulanır (OSRM veya Google Directions yardımıyla).
    - Rotalar analiz edilerek kullanıcının tercihine göre kategorize edilir:
      - 🔵 **Varsayılan (En Hızlı)**: Zaman/mesafe odaklı rota.
      - 🟢 **En Düz (Az Eğimli)**: Yokuşları ve dik eğimleri en aza indiren rota alternatifi.
-     - 🟣 **En Geniş Yollar**: Dar sokaklardan kaçınan, geniş caddeleri ve ana yolları tercih eden rota alternatifi.
+     - 🟣 **Tahmini Geniş Yollar**: Dar sokaklardan kaçınan, geniş caddeleri ve ana yolları tercih eden rota alternatifi.
 5. **İnteraktif Eğim Grafiği (Chart.js)**: Alt panelde rotanın yükseklik profili çizilir. Grafik üzerinde gezinirken haritada anlık konum göstergesi (pulsing cursor) senkronize şekilde hareket eder.
-6. **Dashboard İstatistikleri**: Mesafe, Ortalama Genişlik, Şerit Sayısı, Ortalama Eğim, Maksimum Eğim, Yükseklik Kazanımı/Kaybı, Yol Yüzey Türü ve Hız Limiti gibi teknik veriler sol panelde gösterilir.
-7. **Mobil & PWA Uyumlu**: Tamamen duyarlı (responsive) CSS tasarımı sayesinde telefonlarda alt çekmece yerleşimiyle kusursuz çalışır. PWA desteği (Service Worker ve `manifest.json`) ile telefona bir uygulama gibi kurulabilir.
+6. **Dashboard İstatistikleri**: Mesafe, ortalama tahmini genişlik, şerit sayısı, uzunluk ağırlıklı ortalama eğim, maksimum mutlak eğim, yükseklik kazanımı/kaybı, yol yüzey türü ve hız limiti gibi veriler sol panelde gösterilir.
+7. **Mobil & PWA Uyumlu**: Duyarlı (responsive) arayüz ve Service Worker ile uygulama kabuğu kurulabilir. Harita karoları ve harici API özellikleri bağlantı gerektirir; bu sürüm tam çevrimdışı harita/API çalışması iddiasında bulunmaz.
 
 ## Kurulum ve Çalıştırma
 
-Uygulama tamamen istemci tarafında (client-side) çalıştığı için herhangi bir sunucu kurulumu gerektirmez.
+Uygulama istemci tarafında (client-side) çalışır; harita, geocoding, rota ve yükseklik verileri için seçilen harici servislerle bağlantı kurar.
 
 ### Yöntem 1: Doğrudan Açma (Tarayıcı)
-Proje klasöründeki `index.html` dosyasına çift tıklayarak tarayıcınızda doğrudan çalıştırabilirsiniz.
+Temel arayüzü proje klasöründeki `index.html` dosyasına çift tıklayarak açabilirsiniz. Service Worker ve PWA kurulumu için yerel sunucu kullanın.
 
 ### Yöntem 2: Yerel Sunucu Başlatma (Tavsiye Edilen)
 PWA ve Service Worker özelliklerinin tam çalışabilmesi için uygulamayı yerel bir sunucu üzerinden çalıştırmanız önerilir:
@@ -42,6 +42,18 @@ Tarayıcınızda `http://localhost:8000` adresine gidin.
 **Node.js (http-server) ile:**
 ```bash
 npx http-server -p 8000
+```
+
+## Nominatim Kullanımı
+
+Kamuya açık Nominatim servisi autocomplete için kullanılmaz; adres araması kullanıcı Enter'a bastığında ve en az üç karakterlik sorguyla yapılır. Üretimde autocomplete gerekiyorsa Photon, Pelias veya uygun bir ticari geocoding sağlayıcısı kullanılmalıdır.
+
+## Testler
+
+Saf analiz yardımcıları Node'un yerleşik test sistemiyle çalıştırılabilir:
+
+```bash
+node --test
 ```
 
 ## Mobil Uygulamaya Dönüştürme (Android & iOS)

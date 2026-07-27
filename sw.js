@@ -1,9 +1,11 @@
 // Service Worker for Road Analyzer PWA
-const CACHE_NAME = 'road-analyzer-v6';
+const CACHE_NAME = 'road-analyzer-v7';
+const CACHE_PREFIX = 'road-analyzer-';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './analysis-utils.js',
   './app.js',
   './manifest.json'
 ];
@@ -20,11 +22,9 @@ self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys().then(keys => {
       return Promise.all(
-        keys.map(key => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
+        keys
+          .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+          .map(key => caches.delete(key))
       );
     })
   );
