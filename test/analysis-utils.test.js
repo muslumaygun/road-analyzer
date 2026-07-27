@@ -5,17 +5,35 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const {
+    ACCESSIBILITY_PROFILES,
     calculateSlopeStats,
+    calculateAccessibilityScore,
     createSafeTextElement,
     createNominatimRequestManager,
     createRateLimitedRequestQueue,
+    evaluateAccessibility,
     formatCoordinateFallback,
     findFlattestRouteIndex,
+    getAccessibilityProfile,
     getReverseGeocodingCacheKey,
     normalizeGeocodingQuery,
+    parseAccessibilityProfileId,
+    parseAccessibilityProfileJson,
     parseNominatimReverseResponse,
-    parseRoadWidth
+    parseRoadWidth,
+    serializeAccessibilityProfile,
+    validateAccessibilityProfile
 } = require('../analysis-utils.js');
+
+function accessibilityInput(overrides = {}) {
+    return {
+        profile: getAccessibilityProfile('caravan'),
+        minWidth: 3.5,
+        maxAbsSlope: 5,
+        widthConfidence: 'measured',
+        ...overrides
+    };
+}
 
 function createFakeClock() {
     let current = 0;
@@ -298,4 +316,219 @@ test('reverse HTTP errors produce a safe coordinate fallback', async () => {
     }));
 
     assert.equal(await reverseGeocode(41, 29), fallback);
+});
+
+test('ready accessibility profile is returned with its product assumptions', () => {
+    const profile = getAccessibilityProfile('wheelchair');
+
+    assert.equal(profile.id, 'wheelchair');
+    assert.equal(profile.requiredWidth, ACCESSIBILITY_PROFILES.wheelchair.requiredWidth);
+    assert.equal(profile.maxSlope, 6);
+});
+
+test('unknown accessibility profile falls back to caravan', () => {
+    assert.equal(getAccessibilityProfile('does-not-exist').id, 'caravan');
+});
+
+test('valid custom accessibility profile is accepted', () => {
+    const custom = {
+        id: 'custom',
+        name: 'Küçük araç',
+        requiredWidth: 2.1,
+        riskWidthMargin: 0.4,
+        maxSlope: 10,
+        riskSlopeMargin: 2
+    };
+
+    assert.equal(validateAccessibilityProfile(custom), true);
+    assert.equal(getAccessibilityProfile('custom', custom).name, 'Küçük araç');
+});
+
+test('negative custom width is rejected', () => {
+    assert.equal(validateAccessibilityProfile({
+        id: 'custom',
+        name: 'Geçersiz',
+        requiredWidth: -1,
+        riskWidthMargin: 0.5,
+        maxSlope: 10,
+        riskSlopeMargin: 2
+    }), false);
+});
+
+test('zero and excessive custom slope values are rejected safely', () => {
+    const base = {
+        id: 'custom',
+        name: 'Eğim testi',
+        requiredWidth: 2,
+        riskWidthMargin: 0.5,
+        riskSlopeMargin: 2
+    };
+
+    assert.equal(validateAccessibilityProfile({ ...base, maxSlope: 0 }), false);
+    assert.equal(validateAccessibilityProfile({ ...base, maxSlope: 101 }), false);
+});
+
+test('broken custom profile data returns a safe default without throwing', () => {
+    assert.doesNotThrow(() => getAccessibilityProfile('custom', parseAccessibilityProfileJson('{bad json')));
+    assert.equal(getAccessibilityProfile('custom', parseAccessibilityProfileJson('{bad json')).id, 'custom');
+});
+
+test('width below the required threshold is fail', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 2.7 })).status, 'fail');
+});
+
+test('width exactly at the requirement is risk while the margin is positive', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 2.8 })).status, 'risk');
+});
+
+test('width inside the risk margin remains risk', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 3.0 })).status, 'risk');
+});
+
+test('measured width with the full safety margin passes', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 3.3 })).status, 'pass');
+});
+
+test('mathematically sufficient estimated width is downgraded to risk', () => {
+    const result = evaluateAccessibility(accessibilityInput({
+        minWidth: 3.5,
+        widthConfidence: 'estimated'
+    }));
+
+    assert.equal(result.status, 'risk');
+    assert.equal(result.reasons.includes('Genişlik gerçek ölçüm değil, yol sınıfından tahmin edildi.'), true);
+});
+
+test('unknown width leaves the decision to the available slope and adds a reason', () => {
+    const result = evaluateAccessibility(accessibilityInput({
+        minWidth: null,
+        widthConfidence: 'unknown',
+        maxAbsSlope: 5
+    }));
+
+    assert.equal(result.status, 'pass');
+    assert.equal(result.reasons.includes('Genişlik verisi yok.'), true);
+});
+
+test('slope below the profile limit is pass', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ maxAbsSlope: 12 })).status, 'pass');
+});
+
+test('slope between the limit and risk boundary is risk', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ maxAbsSlope: 13 })).status, 'risk');
+});
+
+test('slope beyond the risk boundary is fail', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ maxAbsSlope: 16 })).status, 'fail');
+});
+
+test('signed negative slope is evaluated by absolute value', () => {
+    const result = evaluateAccessibility(accessibilityInput({ maxAbsSlope: -16 }));
+
+    assert.equal(result.status, 'fail');
+    assert.equal(result.metrics.slopeClearance, -4);
+});
+
+test('width pass and slope pass produce pass', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput()).status, 'pass');
+});
+
+test('width risk and slope pass produce risk', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 2.8 })).status, 'risk');
+});
+
+test('risk score stays within the declared score range', () => {
+    const result = evaluateAccessibility(accessibilityInput({ minWidth: 2.8, maxAbsSlope: 15 }));
+
+    assert.equal(result.status, 'risk');
+    assert.ok(result.score >= 30 && result.score <= 79);
+});
+
+test('width pass and slope fail produce fail', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ maxAbsSlope: 16 })).status, 'fail');
+});
+
+test('width fail and slope risk still produce fail', () => {
+    assert.equal(evaluateAccessibility(accessibilityInput({ minWidth: 2.7, maxAbsSlope: 13 })).status, 'fail');
+});
+
+test('missing width and slope produce unknown', () => {
+    const result = evaluateAccessibility(accessibilityInput({
+        minWidth: null,
+        maxAbsSlope: null,
+        widthConfidence: 'unknown'
+    }));
+
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.score, 0);
+});
+
+test('accessibility reasons are deterministic', () => {
+    const first = evaluateAccessibility(accessibilityInput({ minWidth: 2.8, maxAbsSlope: 13 }));
+    const second = evaluateAccessibility(accessibilityInput({ minWidth: 2.8, maxAbsSlope: 13 }));
+
+    assert.deepEqual(second.reasons, first.reasons);
+});
+
+test('accessibility score never falls below zero', () => {
+    const score = calculateAccessibilityScore(accessibilityInput({ minWidth: 0, maxAbsSlope: 100 }));
+
+    assert.ok(score >= 0);
+});
+
+test('accessibility score never exceeds one hundred', () => {
+    const score = calculateAccessibilityScore(accessibilityInput());
+
+    assert.ok(score <= 100);
+});
+
+test('fail result cannot produce a misleadingly high score', () => {
+    const result = evaluateAccessibility(accessibilityInput({ minWidth: 2, maxAbsSlope: 16 }));
+
+    assert.equal(result.status, 'fail');
+    assert.ok(result.score <= 49);
+});
+
+test('estimated width scores lower than measured width', () => {
+    const measured = calculateAccessibilityScore(accessibilityInput({ widthConfidence: 'measured' }));
+    const estimated = calculateAccessibilityScore(accessibilityInput({ widthConfidence: 'estimated' }));
+
+    assert.ok(estimated < measured);
+});
+
+test('identical accessibility inputs produce an identical score', () => {
+    const first = calculateAccessibilityScore(accessibilityInput({ minWidth: 3.1, maxAbsSlope: 12.5 }));
+    const second = calculateAccessibilityScore(accessibilityInput({ minWidth: 3.1, maxAbsSlope: 12.5 }));
+
+    assert.equal(second, first);
+});
+
+test('valid custom profile storage serializes and loads', () => {
+    const custom = {
+        id: 'custom',
+        name: 'Özel Karavan',
+        requiredWidth: 2.4,
+        riskWidthMargin: 0.5,
+        maxSlope: 11,
+        riskSlopeMargin: 3
+    };
+    const stored = serializeAccessibilityProfile(custom);
+    const loaded = parseAccessibilityProfileJson(stored);
+
+    assert.equal(typeof stored, 'string');
+    assert.equal(loaded.name, 'Özel Karavan');
+    assert.equal(loaded.requiredWidth, 2.4);
+    assert.equal(getAccessibilityProfile('custom', loaded).maxSlope, 11);
+    assert.equal(getAccessibilityProfile('custom', loaded).riskWidthMargin, 0.5);
+});
+
+test('malformed accessibility JSON returns null', () => {
+    assert.equal(parseAccessibilityProfileJson('{not-json'), null);
+});
+
+test('unknown stored profile id resolves to the safe default', () => {
+    const validIds = [...Object.keys(ACCESSIBILITY_PROFILES), 'custom'];
+
+    assert.equal(parseAccessibilityProfileId('old-profile', validIds, 'caravan'), 'caravan');
+    assert.equal(parseAccessibilityProfileId('custom', validIds, 'caravan'), 'custom');
 });

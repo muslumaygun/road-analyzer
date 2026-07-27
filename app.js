@@ -37,6 +37,31 @@ const CONFIG = {
     }
 };
 
+const ACCESSIBILITY_PROFILE_STORAGE_KEYS = {
+    id: 'ra_accessibility_profile_id',
+    custom: 'ra_custom_accessibility_profile'
+};
+
+const ACCESSIBILITY_STATUS_LABELS = {
+    pass: 'Geçer',
+    risk: 'Riskli',
+    fail: 'Geçmez',
+    unknown: 'Yetersiz Veri'
+};
+
+const ACCESSIBILITY_STATUS_ICONS = {
+    pass: 'check-circle-2',
+    risk: 'alert-triangle',
+    fail: 'x-circle',
+    unknown: 'help-circle'
+};
+
+const WIDTH_CONFIDENCE_LABELS = {
+    measured: 'OSM genişlik etiketi',
+    estimated: 'Tahmini genişlik',
+    unknown: 'Genişlik verisi yok'
+};
+
 const appState = {
     provider: 'osm', // 'osm' or 'google'
     googleApiKey: '',
@@ -67,7 +92,11 @@ const appState = {
     selectedRouteIndex: 0,
     
     // Active selection metadata
-    selectedRoadInfo: null
+    selectedRoadInfo: null,
+
+    // Accessibility profile state
+    activeAccessibilityProfileId: 'caravan',
+    customAccessibilityProfile: null
 };
 
 const NOMINATIM_CACHE_TTL_MS = 60 * 1000;
@@ -127,17 +156,43 @@ document.addEventListener('DOMContentLoaded', () => {
     lucide.createIcons();
 });
 
+function getStorageValue(key) {
+    try {
+        return localStorage.getItem(key);
+    } catch (error) {
+        return null;
+    }
+}
+
+function setStorageValue(key, value) {
+    try {
+        localStorage.setItem(key, value);
+        return true;
+    } catch (error) {
+        return false;
+    }
+}
+
+function removeStorageValue(key) {
+    try {
+        localStorage.removeItem(key);
+    } catch (error) {
+        // Storage may be disabled; the app can still run with in-memory state.
+    }
+}
+
 // Load settings from localStorage
 function loadSettings() {
-    let savedProvider = localStorage.getItem('ra_provider');
+    let savedProvider = getStorageValue('ra_provider');
     // Migrate old 'osm' value to 'osm_standard' to ensure immediate loading
     if (savedProvider === 'osm' || !savedProvider) {
         savedProvider = 'osm_standard';
-        localStorage.setItem('ra_provider', 'osm_standard');
+        setStorageValue('ra_provider', 'osm_standard');
     }
     appState.provider = savedProvider;
-    appState.googleApiKey = localStorage.getItem('ra_google_api_key') || '';
-    appState.defaultLoc = localStorage.getItem('ra_default_loc') || 'istanbul';
+    appState.googleApiKey = getStorageValue('ra_google_api_key') || '';
+    appState.defaultLoc = getStorageValue('ra_default_loc') || 'istanbul';
+    loadAccessibilitySettings();
     
     // Update forms
     document.getElementById('provider-select').value = appState.provider;
@@ -154,12 +209,46 @@ function saveSettings(e) {
     const key = document.getElementById('google-api-key').value.trim();
     const defLoc = document.getElementById('default-zoom-loc').value;
     
-    localStorage.setItem('ra_provider', provider);
-    localStorage.setItem('ra_google_api_key', key);
-    localStorage.setItem('ra_default_loc', defLoc);
+    setStorageValue('ra_provider', provider);
+    setStorageValue('ra_google_api_key', key);
+    setStorageValue('ra_default_loc', defLoc);
     
     // Reload page to apply new settings and reload maps
     window.location.reload();
+}
+
+function loadAccessibilitySettings() {
+    const validProfileIds = [...Object.keys(ACCESSIBILITY_PROFILES), 'custom'];
+    const storedId = parseAccessibilityProfileId(
+        getStorageValue(ACCESSIBILITY_PROFILE_STORAGE_KEYS.id),
+        validProfileIds,
+        'caravan'
+    );
+    const storedCustom = parseAccessibilityProfileJson(
+        getStorageValue(ACCESSIBILITY_PROFILE_STORAGE_KEYS.custom)
+    );
+
+    appState.activeAccessibilityProfileId = storedId;
+    appState.customAccessibilityProfile = getAccessibilityProfile('custom', storedCustom);
+}
+
+function getActiveAccessibilityProfile() {
+    return getAccessibilityProfile(
+        appState.activeAccessibilityProfileId,
+        appState.customAccessibilityProfile
+    );
+}
+
+function saveActiveAccessibilityProfile(profileId) {
+    appState.activeAccessibilityProfileId = parseAccessibilityProfileId(
+        profileId,
+        [...Object.keys(ACCESSIBILITY_PROFILES), 'custom'],
+        'caravan'
+    );
+    setStorageValue(
+        ACCESSIBILITY_PROFILE_STORAGE_KEYS.id,
+        appState.activeAccessibilityProfileId
+    );
 }
 
 function toggleGoogleKeyInput() {
@@ -169,6 +258,129 @@ function toggleGoogleKeyInput() {
         keyGroup.style.display = 'block';
     } else {
         keyGroup.style.display = 'none';
+    }
+}
+
+function formatProfileNumber(value) {
+    return Number(value).toFixed(1).replace('.', ',');
+}
+
+function getWidthConfidenceLabel(widthConfidence) {
+    return WIDTH_CONFIDENCE_LABELS[widthConfidence] || WIDTH_CONFIDENCE_LABELS.unknown;
+}
+
+function getAccessibilityStatusClass(status) {
+    return `accessibility-status-${status}`;
+}
+
+function setupAccessibilityProfileUI() {
+    const profileSelect = document.getElementById('accessibility-profile-select');
+    const saveCustomButton = document.getElementById('save-custom-profile-btn');
+    if (!profileSelect || !saveCustomButton) return;
+
+    profileSelect.addEventListener('change', () => {
+        const selectedId = profileSelect.value;
+        saveActiveAccessibilityProfile(selectedId);
+        updateAccessibilityProfileUI();
+        refreshAccessibilityAssessments();
+    });
+
+    saveCustomButton.addEventListener('click', saveCustomAccessibilityProfile);
+    updateAccessibilityProfileUI();
+}
+
+function updateAccessibilityProfileUI(message = '', messageType = '') {
+    const profileSelect = document.getElementById('accessibility-profile-select');
+    const profileName = document.getElementById('active-profile-name');
+    const profileMetrics = document.getElementById('accessibility-profile-metrics');
+    const customEditor = document.getElementById('custom-profile-editor');
+    const customName = document.getElementById('custom-profile-name');
+    const customWidth = document.getElementById('custom-profile-width');
+    const customSlope = document.getElementById('custom-profile-slope');
+    const editorMessage = document.getElementById('custom-profile-message');
+    if (!profileSelect || !profileName || !profileMetrics || !customEditor) return;
+
+    const profile = getActiveAccessibilityProfile();
+    profileSelect.value = appState.activeAccessibilityProfileId;
+    profileName.textContent = profile.name;
+    profileMetrics.textContent = `Min. genişlik: ${formatProfileNumber(profile.requiredWidth)} m · Maks. eğim: %${formatProfileNumber(profile.maxSlope)}`;
+    customEditor.style.display = appState.activeAccessibilityProfileId === 'custom' ? 'grid' : 'none';
+
+    if (customName && appState.customAccessibilityProfile) customName.value = appState.customAccessibilityProfile.name;
+    if (customWidth && appState.customAccessibilityProfile) customWidth.value = appState.customAccessibilityProfile.requiredWidth;
+    if (customSlope && appState.customAccessibilityProfile) customSlope.value = appState.customAccessibilityProfile.maxSlope;
+
+    if (editorMessage) {
+        editorMessage.textContent = message;
+        editorMessage.className = `profile-editor-message ${messageType}`.trim();
+    }
+}
+
+function saveCustomAccessibilityProfile() {
+    const nameInput = document.getElementById('custom-profile-name');
+    const widthInput = document.getElementById('custom-profile-width');
+    const slopeInput = document.getElementById('custom-profile-slope');
+    if (!nameInput || !widthInput || !slopeInput) return;
+
+    const current = appState.customAccessibilityProfile || getAccessibilityProfile('custom');
+    const candidate = {
+        ...current,
+        id: 'custom',
+        name: nameInput.value.trim() || 'Özel Profil',
+        requiredWidth: Number(widthInput.value),
+        maxSlope: Number(slopeInput.value)
+    };
+
+    if (!validateAccessibilityProfile(candidate)) {
+        updateAccessibilityProfileUI(
+            'Genişlik 0’dan büyük, eğim 0’dan büyük ve gerçekçi olmalıdır.',
+            'error'
+        );
+        return;
+    }
+
+    appState.customAccessibilityProfile = candidate;
+    const serialized = serializeAccessibilityProfile(candidate);
+    if (serialized) setStorageValue(ACCESSIBILITY_PROFILE_STORAGE_KEYS.custom, serialized);
+    saveActiveAccessibilityProfile('custom');
+    updateAccessibilityProfileUI('Özel profil kaydedildi.', 'success');
+    refreshAccessibilityAssessments();
+}
+
+function refreshAccessibilityAssessments() {
+    if (appState.selectedRoadInfo) {
+        const road = appState.selectedRoadInfo;
+        displayStats(road.segments, {
+            title: road.name,
+            width: road.width,
+            minWidth: road.width,
+            maxWidth: road.width,
+            lanes: road.lanes,
+            widthConfidence: road.widthConfidence,
+            slopeAvailable: road.slopeAvailable,
+            highwayLabel: road.highwayLabel,
+            surface: road.surface,
+            maxspeed: road.maxspeed
+        });
+        return;
+    }
+
+    if (appState.routesData.length > 0) {
+        classifyAndLabelRoutes();
+        const selectedRoute = appState.routesData[appState.selectedRouteIndex];
+        if (!selectedRoute) return;
+        displayStats(selectedRoute.segments, {
+            title: selectedRoute.name,
+            width: selectedRoute.avgWidth,
+            minWidth: selectedRoute.minWidth,
+            maxWidth: selectedRoute.maxWidth,
+            lanes: Math.round(selectedRoute.avgWidth / 3.25),
+            widthConfidence: selectedRoute.widthConfidence,
+            slopeAvailable: selectedRoute.slopeAvailable,
+            highwayLabel: 'Rota Alternatifi',
+            surface: 'Asfalt / Karışık',
+            maxspeed: 'Değişken'
+        }, true);
     }
 }
 
@@ -382,6 +594,8 @@ function initUI() {
     const clickInfo = document.getElementById('click-mode-info');
     const routePanel = document.getElementById('route-mode-panel');
     const narrowPanel = document.getElementById('narrow-mode-panel');
+
+    setupAccessibilityProfileUI();
     
     tabClick.addEventListener('click', () => {
         tabClick.classList.add('active');
@@ -501,9 +715,11 @@ function initUI() {
     document.getElementById('provider-select').addEventListener('change', toggleGoogleKeyInput);
     document.getElementById('settings-form').addEventListener('submit', saveSettings);
     document.getElementById('reset-settings-btn').addEventListener('click', () => {
-        localStorage.removeItem('ra_provider');
-        localStorage.removeItem('ra_google_api_key');
-        localStorage.removeItem('ra_default_loc');
+        removeStorageValue('ra_provider');
+        removeStorageValue('ra_google_api_key');
+        removeStorageValue('ra_default_loc');
+        removeStorageValue(ACCESSIBILITY_PROFILE_STORAGE_KEYS.id);
+        removeStorageValue(ACCESSIBILITY_PROFILE_STORAGE_KEYS.custom);
         window.location.reload();
     });
     
@@ -980,9 +1196,11 @@ async function analyzeClosestRoad(lat, lng) {
         // Width estimation
         let width = null;
         let lanes = null;
+        let widthConfidence = 'unknown';
         
         if (tags.width) {
             width = parseRoadWidth(tags.width);
+            if (width !== null) widthConfidence = 'measured';
         }
         if (tags.lanes) {
             lanes = parseInt(tags.lanes);
@@ -992,6 +1210,7 @@ async function analyzeClosestRoad(lat, lng) {
         const widthConfig = CONFIG.HIGHWAY_WIDTHS[highwayType] || CONFIG.HIGHWAY_WIDTHS.residential;
         if (width === null) {
             width = lanes ? lanes * 3.25 : widthConfig.width;
+            widthConfidence = 'estimated';
         }
         if (!lanes) {
             lanes = widthConfig.lanes;
@@ -1002,6 +1221,9 @@ async function analyzeClosestRoad(lat, lng) {
         const lnsStr = closestWay.geometry.map(p => p.lon).join(',');
         const elevRes = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latsStr}&longitude=${lnsStr}`);
         const elevData = await elevRes.json();
+        const slopeAvailable = Array.isArray(elevData.elevation) &&
+            elevData.elevation.length === closestWay.geometry.length &&
+            elevData.elevation.every(value => Number.isFinite(value));
         
         if (!elevData.elevation || elevData.elevation.length === 0) {
             removeLoadingMarker();
@@ -1029,6 +1251,8 @@ async function analyzeClosestRoad(lat, lng) {
             maxspeed,
             width,
             lanes,
+            widthConfidence,
+            slopeAvailable,
             segments: processedSegments,
             coordinates
         };
@@ -1040,7 +1264,11 @@ async function analyzeClosestRoad(lat, lng) {
         displayStats(processedSegments, {
             title: name,
             width,
+            minWidth: width,
+            maxWidth: width,
             lanes,
+            widthConfidence,
+            slopeAvailable,
             highwayLabel: widthConfig.label,
             surface,
             maxspeed
@@ -1150,7 +1378,8 @@ async function calculateRoutes() {
                     coordinates: points,
                     avgWidth: widthAnalysis.avg,
                     minWidth: widthAnalysis.min,
-                    maxWidth: widthAnalysis.max
+                    maxWidth: widthAnalysis.max,
+                    widthConfidence: 'estimated'
                 };
             });
             
@@ -1185,7 +1414,8 @@ async function calculateRoutes() {
                     coordinates: coords,
                     avgWidth: 6.5,
                     minWidth: 4.5,
-                    maxWidth: 10.0
+                    maxWidth: 10.0,
+                    widthConfidence: 'estimated'
                 };
             });
         }
@@ -1204,8 +1434,11 @@ async function calculateRoutes() {
             const lnsStr = downsampledCoords.map(p => p.lng).join(',');
             const elevRes = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${latsStr}&longitude=${lnsStr}`);
             const elevData = await elevRes.json();
+            const slopeAvailable = Array.isArray(elevData.elevation) &&
+                elevData.elevation.length === downsampledCoords.length &&
+                elevData.elevation.every(value => Number.isFinite(value));
             
-            if (elevData.elevation) {
+            if (Array.isArray(elevData.elevation)) {
                 downsampledCoords.forEach((p, i) => {
                     p.elevation = elevData.elevation[i];
                 });
@@ -1223,8 +1456,10 @@ async function calculateRoutes() {
                 avgWidth: route.avgWidth,
                 minWidth: route.minWidth,
                 maxWidth: route.maxWidth,
-                maxAbsSlope: slopeStats.maxAbsSlope,
-                avgSlope: slopeStats.weightedAverageSlope,
+                widthConfidence: route.widthConfidence || 'estimated',
+                slopeAvailable,
+                maxAbsSlope: slopeAvailable ? slopeStats.maxAbsSlope : null,
+                avgSlope: slopeAvailable ? slopeStats.weightedAverageSlope : null,
                 totalClimb: Math.round(slopeStats.totalClimb),
                 totalDescent: Math.round(slopeStats.totalDescent),
                 coordinates: downsampledCoords,
@@ -1325,6 +1560,34 @@ function createNarrowRoadMetric(iconName, label, value, valueColor) {
     return item;
 }
 
+function formatPercentOrUnknown(value) {
+    return Number.isFinite(value) ? `%${value.toFixed(1)}` : 'Veri yok';
+}
+
+function createAccessibilityRouteSummary(evaluation) {
+    const summary = document.createElement('div');
+    summary.className = 'route-accessibility-summary';
+
+    const status = createSafeTextElement(
+        document,
+        'span',
+        `${ACCESSIBILITY_STATUS_LABELS[evaluation.status]} · ${getActiveAccessibilityProfile().name}`,
+        `route-accessibility-status ${getAccessibilityStatusClass(evaluation.status)}`
+    );
+    status.prepend(createLucideIcon(ACCESSIBILITY_STATUS_ICONS[evaluation.status]));
+
+    const score = createSafeTextElement(
+        document,
+        'span',
+        evaluation.status === 'unknown' ? 'Skor: —' : `Skor: ${evaluation.score}/100`,
+        'route-accessibility-score'
+    );
+
+    summary.appendChild(status);
+    summary.appendChild(score);
+    return summary;
+}
+
 function classifyAndLabelRoutes() {
     const listContainer = document.getElementById('alternatives-list');
     listContainer.replaceChildren();
@@ -1333,6 +1596,7 @@ function classifyAndLabelRoutes() {
     
     // Compare routes by maximum absolute slope, estimated width, and distance.
     const flattestIndex = findFlattestRouteIndex(appState.routesData);
+    const hasFlattestSlope = flattestIndex >= 0 && Number.isFinite(appState.routesData[flattestIndex]?.maxAbsSlope);
     let widestIndex = 0;
     let maxAvgWidth = -Infinity;
     let shortestIndex = 0;
@@ -1353,8 +1617,14 @@ function classifyAndLabelRoutes() {
         const card = document.createElement('div');
         card.className = 'route-card';
         if (idx === appState.selectedRouteIndex) card.classList.add('active');
-        const maxAbsSlope = Number.isFinite(route.maxAbsSlope) ? route.maxAbsSlope : 0;
-        const avgSlope = Number.isFinite(route.avgSlope) ? route.avgSlope : 0;
+        const maxAbsSlope = Number.isFinite(route.maxAbsSlope) ? route.maxAbsSlope : null;
+        const avgSlope = Number.isFinite(route.avgSlope) ? route.avgSlope : null;
+        const evaluation = evaluateAccessibility({
+            profile: getActiveAccessibilityProfile(),
+            minWidth: route.minWidth,
+            maxAbsSlope: route.slopeAvailable === false ? null : route.maxAbsSlope,
+            widthConfidence: route.widthConfidence || 'estimated'
+        });
 
         const header = document.createElement('div');
         header.className = 'route-card-header';
@@ -1365,10 +1635,10 @@ function classifyAndLabelRoutes() {
             card.classList.add('route-default');
             nameTag.appendChild(createRouteBadge('En Hızlı', 'badge-default'));
         }
-        if (idx === flattestIndex && idx !== 0) {
+        if (hasFlattestSlope && idx === flattestIndex && idx !== 0) {
             card.classList.add('route-flat');
-            nameTag.appendChild(createRouteBadge(`En Düz (%${maxAbsSlope.toFixed(1)})`, 'badge-flat'));
-        } else if (idx === flattestIndex) {
+            nameTag.appendChild(createRouteBadge(`En Düz (${formatPercentOrUnknown(maxAbsSlope)})`, 'badge-flat'));
+        } else if (hasFlattestSlope && idx === flattestIndex) {
             nameTag.appendChild(createRouteBadge('Az Eğimli', 'badge-flat'));
         }
         if (idx === widestIndex && idx !== 0 && idx !== flattestIndex) {
@@ -1390,10 +1660,11 @@ function classifyAndLabelRoutes() {
         const metaRow = document.createElement('div');
         metaRow.className = 'route-meta-row';
         metaRow.appendChild(createRouteMetaItem('milestone', `${(route.distance / 1000).toFixed(1)} km`));
-        metaRow.appendChild(createRouteMetaItem('trending-up', `Max: %${maxAbsSlope.toFixed(1)}`));
-        metaRow.appendChild(createRouteMetaItem('activity', `Ort: %${avgSlope.toFixed(1)}`));
+        metaRow.appendChild(createRouteMetaItem('trending-up', `Max: ${formatPercentOrUnknown(maxAbsSlope)}`));
+        metaRow.appendChild(createRouteMetaItem('activity', `Ort: ${formatPercentOrUnknown(avgSlope)}`));
         metaRow.appendChild(createRouteMetaItem('scaling', `Tahmini Gen: ${route.avgWidth.toFixed(1)}m`));
         card.appendChild(metaRow);
+        card.appendChild(createAccessibilityRouteSummary(evaluation));
         
         card.addEventListener('click', () => {
             selectRoute(idx);
@@ -1443,14 +1714,14 @@ function applyRouteConstraints() {
             
             badgeSpan.style.backgroundColor = 'rgba(239, 68, 68, 0.15)';
             badgeSpan.style.color = '#f87171';
-            badgeSpan.textContent = `⚠️ Uygun Değil (${reason.join(', ')})`;
+            badgeSpan.textContent = `Gelişmiş filtre: ${reason.join(', ')}`;
         } else {
             card.style.opacity = '1';
             card.style.borderLeft = '4px solid #10b981';
             
             badgeSpan.style.backgroundColor = 'rgba(16, 185, 129, 0.15)';
             badgeSpan.style.color = '#34d399';
-            badgeSpan.textContent = '✓ Kriterlere Uygun';
+            badgeSpan.textContent = 'Gelişmiş filtre uygun';
         }
         
         // Append badge to the route-name-tag
@@ -1482,7 +1753,11 @@ function selectRoute(index) {
     displayStats(selectedRoute.segments, {
         title: selectedRoute.name,
         width: selectedRoute.avgWidth,
+        minWidth: selectedRoute.minWidth,
+        maxWidth: selectedRoute.maxWidth,
         lanes: Math.round(selectedRoute.avgWidth / 3.25),
+        widthConfidence: selectedRoute.widthConfidence,
+        slopeAvailable: selectedRoute.slopeAvailable,
         highwayLabel: "Rota Alternatifi",
         surface: "Asfalt / Karışık",
         maxspeed: "Değişken"
@@ -1669,6 +1944,50 @@ function clearMapGraphics() {
 // SIDEBAR DASHBOARD & RENDER STATE
 // -------------------------------------------------------------
 
+function renderAccessibilityResult(metadata, slopeStats) {
+    const resultCard = document.getElementById('accessibility-result-card');
+    const resultIcon = document.getElementById('accessibility-result-icon');
+    const resultStatus = document.getElementById('accessibility-result-status');
+    const resultSummary = document.getElementById('accessibility-result-summary');
+    const resultScore = document.getElementById('accessibility-result-score');
+    const resultProfile = document.getElementById('accessibility-result-profile');
+    const resultReasons = document.getElementById('accessibility-result-reasons');
+    const resultConfidence = document.getElementById('accessibility-result-confidence');
+    if (!resultCard || !resultIcon || !resultStatus || !resultSummary || !resultScore || !resultProfile || !resultReasons || !resultConfidence) return;
+
+    const evaluation = evaluateAccessibility({
+        profile: getActiveAccessibilityProfile(),
+        minWidth: metadata.minWidth !== undefined ? metadata.minWidth : metadata.width,
+        maxAbsSlope: metadata.slopeAvailable === false ? null : slopeStats.maxAbsSlope,
+        widthConfidence: metadata.widthConfidence
+    });
+    const profile = getActiveAccessibilityProfile();
+    const statusLabel = ACCESSIBILITY_STATUS_LABELS[evaluation.status];
+    const summaryLabels = {
+        pass: 'Profil ölçütlerine uygun',
+        risk: 'Ölçütlerden biri riskli',
+        fail: 'En az bir ölçüt profil sınırını aşıyor',
+        unknown: 'Karar için yeterli veri yok'
+    };
+
+    resultCard.className = `accessibility-result-card ${getAccessibilityStatusClass(evaluation.status)}`;
+    resultCard.style.display = 'block';
+    resultIcon.replaceChildren(createLucideIcon(ACCESSIBILITY_STATUS_ICONS[evaluation.status]));
+    resultStatus.textContent = statusLabel;
+    resultSummary.textContent = summaryLabels[evaluation.status];
+    resultScore.textContent = evaluation.status === 'unknown' ? '—' : `${evaluation.score}/100`;
+    resultProfile.textContent = `${profile.name} profili · Min. genişlik ${formatProfileNumber(profile.requiredWidth)} m · Maks. eğim %${formatProfileNumber(profile.maxSlope)}`;
+    resultReasons.replaceChildren();
+
+    const reasons = evaluation.reasons.length > 0 ? evaluation.reasons : ['Profil ölçütleri karşılandı.'];
+    reasons.forEach(reason => {
+        resultReasons.appendChild(createSafeTextElement(document, 'li', reason));
+    });
+
+    resultConfidence.textContent = getWidthConfidenceLabel(evaluation.widthConfidence);
+    if (window.lucide) window.lucide.createIcons();
+}
+
 function displayStats(segments, metadata, isRoute = false) {
     const titleElement = document.getElementById('stats-title');
     const distanceVal = document.getElementById('stat-distance');
@@ -1697,8 +2016,8 @@ function displayStats(segments, metadata, isRoute = false) {
     }
     
     // 2. Width
-    widthVal.textContent = metadata.width.toFixed(1);
-    widthDetail.textContent = `Şerit sayısı: ${metadata.lanes}`;
+    widthVal.textContent = Number.isFinite(metadata.width) ? metadata.width.toFixed(1) : '-';
+    widthDetail.textContent = `Şerit sayısı: ${metadata.lanes} · ${getWidthConfidenceLabel(metadata.widthConfidence)}`;
     
     const minW = metadata.minWidth !== undefined ? metadata.minWidth : metadata.width;
     const maxW = metadata.maxWidth !== undefined ? metadata.maxWidth : metadata.width;
@@ -1708,14 +2027,17 @@ function displayStats(segments, metadata, isRoute = false) {
     }
     
     // 3. Slope stats
-    const maxSlope = slopeStats.maxAbsSlope;
-    const avgSlope = slopeStats.weightedAverageSlope;
+    const slopeAvailable = metadata.slopeAvailable !== false;
+    const maxSlope = slopeAvailable ? slopeStats.maxAbsSlope : null;
+    const avgSlope = slopeAvailable ? slopeStats.weightedAverageSlope : null;
     
-    maxSlopeVal.textContent = maxSlope.toFixed(1);
-    maxSlopeDesc.textContent = `Yükseklik Farkı: ${Math.round(slopeStats.totalClimb)}m ▲ | ${Math.round(slopeStats.totalDescent)}m ▼`;
+    maxSlopeVal.textContent = maxSlope === null ? '-' : maxSlope.toFixed(1);
+    maxSlopeDesc.textContent = maxSlope === null
+        ? 'Yükseklik verisi yok'
+        : `Yükseklik Farkı: ${Math.round(slopeStats.totalClimb)}m ▲ | ${Math.round(slopeStats.totalDescent)}m ▼`;
     
-    avgSlopeVal.textContent = avgSlope.toFixed(1);
-    avgSlopeDesc.textContent = getSlopeCategoryText(avgSlope);
+    avgSlopeVal.textContent = avgSlope === null ? '-' : avgSlope.toFixed(1);
+    avgSlopeDesc.textContent = avgSlope === null ? 'Eğim verisi yok' : getSlopeCategoryText(avgSlope);
     
     // 4. Metadata
     titleElement.textContent = metadata.title;
@@ -1725,16 +2047,18 @@ function displayStats(segments, metadata, isRoute = false) {
     
     // Make dashboard container visible
     document.getElementById('stats-panel').style.display = 'block';
+    renderAccessibilityResult(metadata, slopeStats);
     
     // Sync Banner for mobile view
     const banner = document.getElementById('mobile-info-banner');
     document.getElementById('banner-title').textContent = metadata.title;
-    document.getElementById('banner-desc').textContent = `Max Eğim: %${maxSlope.toFixed(1)} | Genişlik: ${metadata.width.toFixed(1)}m`;
+    document.getElementById('banner-desc').textContent = `Max Eğim: ${formatPercentOrUnknown(maxSlope)} | Genişlik: ${Number.isFinite(metadata.width) ? metadata.width.toFixed(1) : '-'}m`;
     banner.style.display = 'flex';
 }
 
 function hideStats() {
     document.getElementById('stats-panel').style.display = 'none';
+    document.getElementById('accessibility-result-card').style.display = 'none';
     document.getElementById('mobile-info-banner').style.display = 'none';
 }
 

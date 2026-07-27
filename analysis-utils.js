@@ -1,6 +1,66 @@
 // Pure analysis helpers shared by the browser app and Node's built-in tests.
 
 const MAX_ROAD_WIDTH_METERS = 100;
+const MAX_ACCESSIBILITY_WIDTH_METERS = 100;
+const MAX_ACCESSIBILITY_SLOPE_PERCENT = 100;
+
+const ACCESSIBILITY_PROFILES = {
+    caravan: {
+        id: 'caravan',
+        name: 'Karavan',
+        icon: 'caravan',
+        requiredWidth: 2.8,
+        riskWidthMargin: 0.5,
+        maxSlope: 12,
+        riskSlopeMargin: 3
+    },
+    deliveryVan: {
+        id: 'deliveryVan',
+        name: 'Panelvan / Nakliye',
+        icon: 'truck',
+        requiredWidth: 2.7,
+        riskWidthMargin: 0.5,
+        maxSlope: 15,
+        riskSlopeMargin: 3
+    },
+    wheelchair: {
+        id: 'wheelchair',
+        name: 'Tekerlekli Sandalye',
+        icon: 'accessibility',
+        requiredWidth: 1.2,
+        riskWidthMargin: 0.3,
+        maxSlope: 6,
+        riskSlopeMargin: 2
+    },
+    stroller: {
+        id: 'stroller',
+        name: 'Bebek Arabası',
+        icon: 'baby',
+        requiredWidth: 1.2,
+        riskWidthMargin: 0.3,
+        maxSlope: 8,
+        riskSlopeMargin: 2
+    },
+    bicycle: {
+        id: 'bicycle',
+        name: 'Bisiklet',
+        icon: 'bike',
+        requiredWidth: 1.5,
+        riskWidthMargin: 0.4,
+        maxSlope: 12,
+        riskSlopeMargin: 4
+    }
+};
+
+const DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE = {
+    id: 'custom',
+    name: 'Özel Profil',
+    icon: 'sliders-horizontal',
+    requiredWidth: 2.8,
+    riskWidthMargin: 0.5,
+    maxSlope: 12,
+    riskSlopeMargin: 3
+};
 
 function toLocalizedNumber(value) {
     const normalized = String(value).trim().replace(',', '.');
@@ -119,6 +179,241 @@ function createSafeTextElement(documentRef, tagName, text, className = '') {
     return element;
 }
 
+function cloneAccessibilityProfile(profile) {
+    return {
+        id: profile.id,
+        name: profile.name,
+        icon: profile.icon,
+        requiredWidth: profile.requiredWidth,
+        riskWidthMargin: profile.riskWidthMargin,
+        maxSlope: profile.maxSlope,
+        riskSlopeMargin: profile.riskSlopeMargin
+    };
+}
+
+function validateAccessibilityProfile(profile) {
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return false;
+
+    const name = typeof profile.name === 'string' ? profile.name.trim() : '';
+    const requiredWidth = Number(profile.requiredWidth);
+    const riskWidthMargin = Number(profile.riskWidthMargin);
+    const maxSlope = Number(profile.maxSlope);
+    const riskSlopeMargin = Number(profile.riskSlopeMargin);
+
+    return typeof profile.id === 'string' && profile.id.trim().length > 0 &&
+        name.length > 0 && name.length <= 80 &&
+        Number.isFinite(requiredWidth) && requiredWidth > 0 && requiredWidth <= MAX_ACCESSIBILITY_WIDTH_METERS &&
+        Number.isFinite(riskWidthMargin) && riskWidthMargin >= 0 && riskWidthMargin <= MAX_ACCESSIBILITY_WIDTH_METERS &&
+        Number.isFinite(maxSlope) && maxSlope > 0 && maxSlope <= MAX_ACCESSIBILITY_SLOPE_PERCENT &&
+        Number.isFinite(riskSlopeMargin) && riskSlopeMargin >= 0 && riskSlopeMargin <= MAX_ACCESSIBILITY_SLOPE_PERCENT;
+}
+
+function getAccessibilityProfile(profileId, customProfile) {
+    if (profileId === 'custom') {
+        const candidate = customProfile && typeof customProfile === 'object' && !Array.isArray(customProfile)
+            ? { ...DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE, ...customProfile, id: 'custom' }
+            : null;
+        if (candidate && validateAccessibilityProfile(candidate)) {
+            return cloneAccessibilityProfile(candidate);
+        }
+        return cloneAccessibilityProfile(DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE);
+    }
+
+    const profile = ACCESSIBILITY_PROFILES[profileId] || ACCESSIBILITY_PROFILES.caravan;
+    return cloneAccessibilityProfile(profile);
+}
+
+function parseAccessibilityProfileId(value, validIds = [...Object.keys(ACCESSIBILITY_PROFILES), 'custom'], fallback = 'caravan') {
+    const allowedIds = Array.isArray(validIds) ? validIds.map(String) : [];
+    const safeFallback = allowedIds.includes(fallback) ? fallback : allowedIds[0] || 'caravan';
+    return allowedIds.includes(value) ? value : safeFallback;
+}
+
+function parseAccessibilityProfileJson(rawValue) {
+    if (typeof rawValue !== 'string' || rawValue.trim() === '') return null;
+
+    try {
+        const parsed = JSON.parse(rawValue);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch (error) {
+        return null;
+    }
+}
+
+function serializeAccessibilityProfile(profile) {
+    if (!validateAccessibilityProfile(profile)) return null;
+
+    return JSON.stringify({
+        id: profile.id,
+        name: profile.name.trim(),
+        requiredWidth: Number(profile.requiredWidth),
+        maxSlope: Number(profile.maxSlope)
+    });
+}
+
+function finiteAccessibilityNumber(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+function formatAccessibilityNumber(value) {
+    return Number(value).toFixed(1).replace('.', ',');
+}
+
+function normalizeWidthConfidence(widthConfidence, hasWidth) {
+    if (widthConfidence === 'measured' || widthConfidence === 'estimated' || widthConfidence === 'unknown') {
+        return widthConfidence;
+    }
+    return hasWidth ? 'estimated' : 'unknown';
+}
+
+function getAccessibilityMetricStates({ profile, minWidth, maxAbsSlope, widthConfidence } = {}) {
+    const safeProfile = getAccessibilityProfile(profile && profile.id, profile);
+    const numericWidth = finiteAccessibilityNumber(minWidth);
+    const numericSlope = finiteAccessibilityNumber(maxAbsSlope);
+    const confidence = normalizeWidthConfidence(widthConfidence, numericWidth !== null && numericWidth > 0);
+    const widthAvailable = numericWidth !== null && numericWidth > 0 && confidence !== 'unknown';
+    const slopeAvailable = numericSlope !== null;
+    const absoluteSlope = slopeAvailable ? Math.abs(numericSlope) : null;
+
+    const widthClearance = numericWidth !== null ? numericWidth - safeProfile.requiredWidth : null;
+    const slopeClearance = absoluteSlope !== null ? safeProfile.maxSlope - absoluteSlope : null;
+
+    let widthStatus = 'unknown';
+    if (widthAvailable) {
+        if (widthClearance < 0) widthStatus = 'fail';
+        else if (widthClearance < safeProfile.riskWidthMargin) widthStatus = 'risk';
+        else widthStatus = 'pass';
+    }
+
+    let slopeStatus = 'unknown';
+    if (slopeAvailable) {
+        if (absoluteSlope > safeProfile.maxSlope + safeProfile.riskSlopeMargin) slopeStatus = 'fail';
+        else if (absoluteSlope > safeProfile.maxSlope) slopeStatus = 'risk';
+        else slopeStatus = 'pass';
+    }
+
+    return {
+        profile: safeProfile,
+        width: {
+            value: numericWidth,
+            available: widthAvailable,
+            confidence,
+            status: widthStatus,
+            clearance: widthClearance
+        },
+        slope: {
+            value: absoluteSlope,
+            available: slopeAvailable,
+            status: slopeStatus,
+            clearance: slopeClearance
+        }
+    };
+}
+
+function getAccessibilityStatus(states) {
+    const statuses = [states.width.status, states.slope.status];
+    if (statuses.includes('fail')) return 'fail';
+    if (statuses.includes('risk')) return 'risk';
+    if (states.width.status === 'pass' && states.width.confidence === 'estimated') return 'risk';
+    if (statuses.every(status => status === 'unknown')) return 'unknown';
+    return 'pass';
+}
+
+function getAccessibilityRiskPenalty(clearance, margin, isSlope = false) {
+    const difference = isSlope ? Math.max(0, -clearance) : Math.max(0, margin - clearance);
+    const ratio = margin > 0 ? Math.min(1, difference / margin) : 1;
+    return Math.round(15 + ratio * 25);
+}
+
+function calculateAccessibilityScore(input = {}) {
+    const states = getAccessibilityMetricStates(input);
+    const status = getAccessibilityStatus(states);
+    if (status === 'unknown') return 0;
+
+    let score = 100;
+
+    if (!states.width.available) {
+        score -= 25;
+    } else if (states.width.status === 'fail') {
+        score -= 60;
+    } else if (states.width.status === 'risk') {
+        score -= getAccessibilityRiskPenalty(
+            states.width.clearance,
+            states.profile.riskWidthMargin
+        );
+    }
+
+    if (!states.slope.available) {
+        score -= 25;
+    } else if (states.slope.status === 'fail') {
+        score -= 60;
+    } else if (states.slope.status === 'risk') {
+        score -= getAccessibilityRiskPenalty(
+            states.slope.clearance,
+            states.profile.riskSlopeMargin,
+            true
+        );
+    }
+
+    if (states.width.available && states.width.confidence === 'estimated') {
+        score -= 15;
+    }
+
+    score = Math.max(0, Math.min(100, Math.round(score)));
+    if (status === 'fail') return Math.min(score, 49);
+    if (status === 'risk') return Math.max(30, Math.min(score, 79));
+    return Math.max(70, score);
+}
+
+function evaluateAccessibility({ profile, minWidth, maxAbsSlope, widthConfidence } = {}) {
+    const states = getAccessibilityMetricStates({ profile, minWidth, maxAbsSlope, widthConfidence });
+    const reasons = [];
+
+    if (!states.width.available) {
+        reasons.push(states.width.confidence === 'unknown' && states.width.value !== null
+            ? 'Genişlik güven seviyesi bilinmiyor.'
+            : 'Genişlik verisi yok.');
+    } else if (states.width.status === 'fail') {
+        reasons.push(
+            `Tahmini en dar nokta profil ihtiyacından ${formatAccessibilityNumber(Math.abs(states.width.clearance))} m daha dar.`
+        );
+    } else if (states.width.status === 'risk') {
+        reasons.push(
+            `Genişlik güvenlik payı yalnızca ${formatAccessibilityNumber(states.width.clearance)} m.`
+        );
+    }
+
+    if (states.width.available && states.width.confidence === 'estimated') {
+        reasons.push('Genişlik gerçek ölçüm değil, yol sınıfından tahmin edildi.');
+    }
+
+    if (!states.slope.available) {
+        reasons.push('Eğim verisi yok.');
+    } else if (states.slope.status === 'risk') {
+        reasons.push(
+            `Maksimum eğim %${formatAccessibilityNumber(states.slope.value)}; profil sınırı %${formatAccessibilityNumber(states.profile.maxSlope)}.`
+        );
+    } else if (states.slope.status === 'fail') {
+        reasons.push(
+            `Maksimum eğim %${formatAccessibilityNumber(states.slope.value)}; profil risk sınırı %${formatAccessibilityNumber(states.profile.maxSlope + states.profile.riskSlopeMargin)} aşıldı.`
+        );
+    }
+
+    const status = getAccessibilityStatus(states);
+    return {
+        status,
+        score: calculateAccessibilityScore({ profile: states.profile, minWidth, maxAbsSlope, widthConfidence }),
+        reasons,
+        metrics: {
+            widthClearance: states.width.clearance,
+            slopeClearance: states.slope.clearance
+        },
+        widthConfidence: states.width.confidence
+    };
+}
+
 function normalizeGeocodingQuery(query) {
     return String(query).trim().toLocaleLowerCase('en-US');
 }
@@ -208,28 +503,46 @@ async function parseNominatimReverseResponse(response, fallback) {
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+        ACCESSIBILITY_PROFILES,
         calculateSlopeStats,
+        calculateAccessibilityScore,
         createSafeTextElement,
         createNominatimRequestManager,
         createRateLimitedRequestQueue,
+        DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
+        evaluateAccessibility,
         formatCoordinateFallback,
         findFlattestRouteIndex,
+        getAccessibilityProfile,
         getReverseGeocodingCacheKey,
         normalizeGeocodingQuery,
+        parseAccessibilityProfileId,
+        parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
-        parseRoadWidth
+        parseRoadWidth,
+        serializeAccessibilityProfile,
+        validateAccessibilityProfile
     };
 } else {
     Object.assign(globalThis, {
+        ACCESSIBILITY_PROFILES,
         calculateSlopeStats,
+        calculateAccessibilityScore,
         createSafeTextElement,
         createNominatimRequestManager,
         createRateLimitedRequestQueue,
+        DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
+        evaluateAccessibility,
         formatCoordinateFallback,
         findFlattestRouteIndex,
+        getAccessibilityProfile,
         getReverseGeocodingCacheKey,
         normalizeGeocodingQuery,
+        parseAccessibilityProfileId,
+        parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
-        parseRoadWidth
+        parseRoadWidth,
+        serializeAccessibilityProfile,
+        validateAccessibilityProfile
     });
 }

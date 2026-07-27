@@ -1,5 +1,5 @@
 // Service Worker for Road Analyzer PWA
-const CACHE_NAME = 'road-analyzer-v8';
+const CACHE_NAME = 'road-analyzer-v9';
 const CACHE_PREFIX = 'road-analyzer-';
 const ASSETS = [
   './',

@@ -166,6 +166,40 @@
 
             <!-- İçerik Alanları -->
             <div class="panel-content">
+                <!-- Geçilebilirlik Profili -->
+                <section class="accessibility-profile-panel" aria-labelledby="accessibility-profile-title">
+                    <div class="accessibility-profile-header">
+                        <div class="accessibility-profile-heading">
+                            <i data-lucide="accessibility"></i>
+                            <div>
+                                <h3 id="accessibility-profile-title">Geçilebilirlik Profili</h3>
+                                <span id="active-profile-name">Karavan</span>
+                            </div>
+                        </div>
+                        <span class="profile-assumption-badge">Ürün varsayımı</span>
+                    </div>
+                    <label class="sr-only" for="accessibility-profile-select">Geçilebilirlik profili seçin</label>
+                    <select id="accessibility-profile-select" class="accessibility-profile-select">
+                        <option value="caravan">Karavan</option>
+                        <option value="deliveryVan">Panelvan / Nakliye</option>
+                        <option value="wheelchair">Tekerlekli Sandalye</option>
+                        <option value="stroller">Bebek Arabası</option>
+                        <option value="bicycle">Bisiklet</option>
+                        <option value="custom">Özel Profil</option>
+                    </select>
+                    <div id="accessibility-profile-metrics" class="accessibility-profile-metrics">Min. genişlik: 2,8 m · Maks. eğim: %12,0</div>
+                    <div id="custom-profile-editor" class="custom-profile-editor" style="display: none;">
+                        <label for="custom-profile-name">Profil adı</label>
+                        <input id="custom-profile-name" type="text" maxlength="80" placeholder="Özel Profil">
+                        <label for="custom-profile-width">Gerekli minimum genişlik (m)</label>
+                        <input id="custom-profile-width" type="number" min="0.1" max="100" step="0.1">
+                        <label for="custom-profile-slope">Kabul edilen maksimum eğim (%)</label>
+                        <input id="custom-profile-slope" type="number" min="0.1" max="100" step="0.5">
+                        <button type="button" id="save-custom-profile-btn" class="btn btn-secondary">Özel Profili Kaydet</button>
+                        <span id="custom-profile-message" class="profile-editor-message" aria-live="polite"></span>
+                    </div>
+                    <p class="accessibility-profile-help">Rota sliderları ayrı gelişmiş filtrelerdir. Sonuçlar tahmini veriye dayanır ve kesin geçiş garantisi değildir.</p>
+                </section>
                 
                 <!-- Yol Seç Modu Bilgisi -->
                 <div id="click-mode-info" class="mode-info-panel">
@@ -209,6 +243,22 @@
 
                 <!-- İstatistikler Dashboard (Yol veya Rota seçildiğinde görünecek) -->
                 <div class="stats-panel" id="stats-panel" style="display: none;">
+                    <section id="accessibility-result-card" class="accessibility-result-card" style="display: none;" aria-live="polite">
+                        <div class="accessibility-result-header">
+                            <div class="accessibility-result-status">
+                                <i id="accessibility-result-icon" data-lucide="help-circle"></i>
+                                <div>
+                                    <span id="accessibility-result-status">Yetersiz Veri</span>
+                                    <small id="accessibility-result-summary">Profil ölçütlerine göre değerlendirme</small>
+                                </div>
+                            </div>
+                            <strong id="accessibility-result-score">—</strong>
+                        </div>
+                        <div id="accessibility-result-profile" class="accessibility-result-profile">Karavan profili</div>
+                        <ul id="accessibility-result-reasons" class="accessibility-result-reasons"></ul>
+                        <div id="accessibility-result-confidence" class="accessibility-confidence-badge">Genişlik verisi yok</div>
+                        <p class="accessibility-disclaimer">Sonuçlar OSM, yükseklik servisi ve tahmini yol verilerine dayanır. Kesin geçiş garantisi değildir.</p>
+                    </section>
                     <div class="divider"></div>
                     <div class="section-title">
                         <span id="stats-title">Seçilen Yol Detayları</span>
