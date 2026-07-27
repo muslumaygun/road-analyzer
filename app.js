@@ -72,10 +72,10 @@ const appState = {
 
 const NOMINATIM_CACHE_TTL_MS = 60 * 1000;
 const NOMINATIM_MIN_INTERVAL_MS = 1000;
-const nominatimCache = new Map();
-const nominatimInFlight = new Map();
-let nominatimQueue = Promise.resolve();
-let lastNominatimRequestAt = 0;
+const nominatimClient = createNominatimRequestManager({
+    cacheTtlMs: NOMINATIM_CACHE_TTL_MS,
+    minIntervalMs: NOMINATIM_MIN_INTERVAL_MS
+});
 
 // -------------------------------------------------------------
 // OVERPASS UTILITY WITH RETRIES & FAILOVER
@@ -351,51 +351,23 @@ function triggerGeocodingFromInput(input, resultsPanelId, selectCallback = null)
     performGeocoding(query, resultsPanelId, selectCallback);
 }
 
-function normalizeGeocodingQuery(query) {
-    return query.trim().toLocaleLowerCase('en-US');
-}
-
-function wait(milliseconds) {
-    return new Promise(resolve => setTimeout(resolve, milliseconds));
-}
-
 function fetchNominatimResults(query) {
-    const cacheKey = normalizeGeocodingQuery(query);
-    const cached = nominatimCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < NOMINATIM_CACHE_TTL_MS) {
-        return Promise.resolve(cached.results);
-    }
-
-    if (nominatimInFlight.has(cacheKey)) {
-        return nominatimInFlight.get(cacheKey);
-    }
-
-    const request = nominatimQueue.then(async () => {
-        const waitTime = Math.max(0, lastNominatimRequestAt + NOMINATIM_MIN_INTERVAL_MS - Date.now());
-        if (waitTime > 0) await wait(waitTime);
-        lastNominatimRequestAt = Date.now();
-
+    const normalizedQuery = normalizeGeocodingQuery(query);
+    return nominatimClient.enqueueNominatimRequest(`search:${normalizedQuery}`, async () => {
         const response = await fetch(
-            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`
+            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query.trim())}&limit=5&addressdetails=1`
         );
         if (!response.ok) throw new Error(`Nominatim HTTP Error ${response.status}`);
 
         const data = await response.json();
-        const results = data.map(item => ({
+        if (!Array.isArray(data)) throw new Error('Nominatim response is not an array');
+
+        return data.map(item => ({
             name: item.display_name,
             lat: parseFloat(item.lat),
             lng: parseFloat(item.lon)
         }));
-        nominatimCache.set(cacheKey, { timestamp: Date.now(), results });
-        return results;
     });
-
-    // Keep the queue alive after a failed request while still propagating the
-    // original error to the caller.
-    nominatimQueue = request.catch(() => {});
-    nominatimInFlight.set(cacheKey, request);
-    request.finally(() => nominatimInFlight.delete(cacheKey)).catch(() => {});
-    return request;
 }
 
 // -------------------------------------------------------------
@@ -838,6 +810,8 @@ function handleMapClick(e) {
 }
 
 async function reverseGeocode(lat, lng) {
+    const fallback = formatCoordinateFallback(lat, lng);
+
     try {
         if (appState.provider === 'google' && appState.googleApiKey && window.google) {
             const geocoder = new google.maps.Geocoder();
@@ -846,18 +820,24 @@ async function reverseGeocode(lat, lng) {
                     if (status === 'OK' && results[0]) {
                         resolve(results[0].formatted_address);
                     } else {
-                        resolve(`${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+                        resolve(fallback);
                     }
                 });
             });
             return res;
         } else {
-            const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18`);
-            const data = await res.json();
-            return data.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+            return await nominatimClient.enqueueNominatimRequest(
+                getReverseGeocodingCacheKey(lat, lng),
+                async () => {
+                    const response = await fetch(
+                        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18`
+                    );
+                    return parseNominatimReverseResponse(response, fallback);
+                }
+            );
         }
     } catch (err) {
-        return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+        return fallback;
     }
 }
 

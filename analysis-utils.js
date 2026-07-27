@@ -119,18 +119,117 @@ function createSafeTextElement(documentRef, tagName, text, className = '') {
     return element;
 }
 
+function normalizeGeocodingQuery(query) {
+    return String(query).trim().toLocaleLowerCase('en-US');
+}
+
+function getReverseGeocodingCacheKey(lat, lng) {
+    return `reverse:${Number(lat).toFixed(5)}:${Number(lng).toFixed(5)}`;
+}
+
+function formatCoordinateFallback(lat, lng) {
+    return `${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+}
+
+function createRateLimitedRequestQueue({
+    minIntervalMs = 1000,
+    now = () => Date.now(),
+    wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+} = {}) {
+    let queueTail = Promise.resolve();
+    let lastStartedAt = null;
+
+    function enqueue(requestFactory) {
+        const request = queueTail.then(async () => {
+            const elapsed = lastStartedAt === null ? minIntervalMs : now() - lastStartedAt;
+            const waitTime = Math.max(0, minIntervalMs - elapsed);
+            if (waitTime > 0) await wait(waitTime);
+
+            lastStartedAt = now();
+            return requestFactory();
+        });
+
+        // Preserve the original rejection while keeping later requests runnable.
+        queueTail = request.catch(() => {});
+        return request;
+    }
+
+    return { enqueue };
+}
+
+function createNominatimRequestManager({
+    cacheTtlMs = 60 * 1000,
+    minIntervalMs = 1000,
+    now = () => Date.now(),
+    wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+} = {}) {
+    const queue = createRateLimitedRequestQueue({ minIntervalMs, now, wait });
+    const cache = new Map();
+    const inFlight = new Map();
+
+    function enqueueNominatimRequest(cacheKey, requestFactory) {
+        const key = String(cacheKey);
+        const cached = cache.get(key);
+        if (cached && now() - cached.timestamp < cacheTtlMs) {
+            return Promise.resolve(cached.value);
+        }
+
+        if (inFlight.has(key)) {
+            return inFlight.get(key);
+        }
+
+        const request = queue.enqueue(async () => {
+            const value = await requestFactory();
+            cache.set(key, { timestamp: now(), value });
+            return value;
+        });
+
+        inFlight.set(key, request);
+        request.finally(() => inFlight.delete(key)).catch(() => {});
+        return request;
+    }
+
+    return { enqueueNominatimRequest };
+}
+
+async function parseNominatimReverseResponse(response, fallback) {
+    if (!response || !response.ok) {
+        const status = response && response.status ? ` ${response.status}` : '';
+        throw new Error(`Nominatim reverse HTTP Error${status}`);
+    }
+
+    const data = await response.json();
+    if (!data || typeof data.display_name !== 'string' || !data.display_name.trim()) {
+        return String(fallback);
+    }
+
+    return data.display_name;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         calculateSlopeStats,
         createSafeTextElement,
+        createNominatimRequestManager,
+        createRateLimitedRequestQueue,
+        formatCoordinateFallback,
         findFlattestRouteIndex,
+        getReverseGeocodingCacheKey,
+        normalizeGeocodingQuery,
+        parseNominatimReverseResponse,
         parseRoadWidth
     };
 } else {
     Object.assign(globalThis, {
         calculateSlopeStats,
         createSafeTextElement,
+        createNominatimRequestManager,
+        createRateLimitedRequestQueue,
+        formatCoordinateFallback,
         findFlattestRouteIndex,
+        getReverseGeocodingCacheKey,
+        normalizeGeocodingQuery,
+        parseNominatimReverseResponse,
         parseRoadWidth
     });
 }
