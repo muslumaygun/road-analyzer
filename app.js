@@ -70,6 +70,13 @@ const appState = {
     selectedRoadInfo: null
 };
 
+const NOMINATIM_CACHE_TTL_MS = 60 * 1000;
+const NOMINATIM_MIN_INTERVAL_MS = 1000;
+const nominatimCache = new Map();
+const nominatimInFlight = new Map();
+let nominatimQueue = Promise.resolve();
+let lastNominatimRequestAt = 0;
+
 // -------------------------------------------------------------
 // OVERPASS UTILITY WITH RETRIES & FAILOVER
 // -------------------------------------------------------------
@@ -311,6 +318,86 @@ window.initGoogleMap = function() {
     appState.googleMapInstance = map;
 };
 
+function createLucideIcon(iconName, className = '') {
+    const icon = document.createElement('i');
+    icon.dataset.lucide = iconName;
+    if (className) icon.className = className;
+    return icon;
+}
+
+function createSearchMessage(message, iconName = null) {
+    const item = createSafeTextElement(document, 'div', '', 'search-item');
+    if (iconName) {
+        item.appendChild(createLucideIcon(iconName));
+        item.appendChild(document.createTextNode(' '));
+    }
+    item.appendChild(document.createTextNode(message));
+    return item;
+}
+
+function showSearchMessage(resultsPanel, message, iconName = null) {
+    resultsPanel.replaceChildren(createSearchMessage(message, iconName));
+    resultsPanel.style.display = 'block';
+    if (window.lucide) window.lucide.createIcons();
+}
+
+function triggerGeocodingFromInput(input, resultsPanelId, selectCallback = null) {
+    const query = input.value.trim();
+    if (query.length < 3) {
+        document.getElementById(resultsPanelId).style.display = 'none';
+        return;
+    }
+
+    performGeocoding(query, resultsPanelId, selectCallback);
+}
+
+function normalizeGeocodingQuery(query) {
+    return query.trim().toLocaleLowerCase('en-US');
+}
+
+function wait(milliseconds) {
+    return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+function fetchNominatimResults(query) {
+    const cacheKey = normalizeGeocodingQuery(query);
+    const cached = nominatimCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < NOMINATIM_CACHE_TTL_MS) {
+        return Promise.resolve(cached.results);
+    }
+
+    if (nominatimInFlight.has(cacheKey)) {
+        return nominatimInFlight.get(cacheKey);
+    }
+
+    const request = nominatimQueue.then(async () => {
+        const waitTime = Math.max(0, lastNominatimRequestAt + NOMINATIM_MIN_INTERVAL_MS - Date.now());
+        if (waitTime > 0) await wait(waitTime);
+        lastNominatimRequestAt = Date.now();
+
+        const response = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`
+        );
+        if (!response.ok) throw new Error(`Nominatim HTTP Error ${response.status}`);
+
+        const data = await response.json();
+        const results = data.map(item => ({
+            name: item.display_name,
+            lat: parseFloat(item.lat),
+            lng: parseFloat(item.lon)
+        }));
+        nominatimCache.set(cacheKey, { timestamp: Date.now(), results });
+        return results;
+    });
+
+    // Keep the queue alive after a failed request while still propagating the
+    // original error to the caller.
+    nominatimQueue = request.catch(() => {});
+    nominatimInFlight.set(cacheKey, request);
+    request.finally(() => nominatimInFlight.delete(cacheKey)).catch(() => {});
+    return request;
+}
+
 // -------------------------------------------------------------
 // UI INTERACTIONS & NAVIGATION
 // -------------------------------------------------------------
@@ -455,7 +542,7 @@ function initUI() {
         const type = keyInput.getAttribute('type') === 'password' ? 'text' : 'password';
         keyInput.setAttribute('type', type);
         const iconName = type === 'password' ? 'eye' : 'eye-off';
-        toggleKeyBtn.innerHTML = `<i data-lucide="${iconName}"></i>`;
+        toggleKeyBtn.replaceChildren(createLucideIcon(iconName));
         lucide.createIcons();
     });
     
@@ -464,7 +551,6 @@ function initUI() {
     const clearSearchBtn = document.getElementById('clear-search-btn');
     const searchResults = document.getElementById('search-results');
     
-    let debounceTimer;
     searchInput.addEventListener('input', () => {
         const query = searchInput.value.trim();
         if (query.length > 0) {
@@ -473,13 +559,13 @@ function initUI() {
             clearSearchBtn.style.display = 'none';
             searchResults.style.display = 'none';
         }
-        
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-            if (query.length > 2) {
-                performGeocoding(query);
-            }
-        }, 500);
+    });
+
+    searchInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            triggerGeocodingFromInput(searchInput, 'search-results');
+        }
     });
     
     clearSearchBtn.addEventListener('click', () => {
@@ -518,10 +604,9 @@ function initUI() {
     
     document.getElementById('swap-route-btn').addEventListener('click', swapStartEnd);
     
-    // Start Input Geocoding autocomplete
+    // Start Input Geocoding (explicitly triggered by Enter)
     const startInput = document.getElementById('route-start');
     const startSuggestions = document.getElementById('start-suggestions');
-    let startDebounceTimer;
     
     startInput.addEventListener('input', () => {
         const query = startInput.value.trim();
@@ -529,22 +614,21 @@ function initUI() {
             startSuggestions.style.display = 'none';
             return;
         }
-        
-        clearTimeout(startDebounceTimer);
-        startDebounceTimer = setTimeout(() => {
-            if (query.length > 2) {
-                performGeocoding(query, 'start-suggestions', (item) => {
-                    setRoutePoint('start', item.lat, item.lng, item.name);
-                    panToCoordinate(item.lat, item.lng, 15);
-                });
-            }
-        }, 500);
+    });
+
+    startInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            triggerGeocodingFromInput(startInput, 'start-suggestions', (item) => {
+                setRoutePoint('start', item.lat, item.lng, item.name);
+                panToCoordinate(item.lat, item.lng, 15);
+            });
+        }
     });
     
-    // End Input Geocoding autocomplete
+    // End Input Geocoding (explicitly triggered by Enter)
     const endInput = document.getElementById('route-end');
     const endSuggestions = document.getElementById('end-suggestions');
-    let endDebounceTimer;
     
     endInput.addEventListener('input', () => {
         const query = endInput.value.trim();
@@ -552,16 +636,16 @@ function initUI() {
             endSuggestions.style.display = 'none';
             return;
         }
-        
-        clearTimeout(endDebounceTimer);
-        endDebounceTimer = setTimeout(() => {
-            if (query.length > 2) {
-                performGeocoding(query, 'end-suggestions', (item) => {
-                    setRoutePoint('end', item.lat, item.lng, item.name);
-                    panToCoordinate(item.lat, item.lng, 15);
-                });
-            }
-        }, 500);
+    });
+
+    endInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            triggerGeocodingFromInput(endInput, 'end-suggestions', (item) => {
+                setRoutePoint('end', item.lat, item.lng, item.name);
+                panToCoordinate(item.lat, item.lng, 15);
+            });
+        }
     });
     
     // Hide suggestions on document click
@@ -586,9 +670,14 @@ function initUI() {
 
 async function performGeocoding(query, resultsPanelId = 'search-results', selectCallback = null) {
     const resultsPanel = document.getElementById(resultsPanelId);
-    resultsPanel.innerHTML = '<div class="search-item"><i data-lucide="loader"></i> Arıyor...</div>';
+    const normalizedQuery = query.trim();
+    if (normalizedQuery.length < 3) {
+        showSearchMessage(resultsPanel, 'Arama için en az 3 karakter girin.');
+        return;
+    }
+
+    showSearchMessage(resultsPanel, 'Arıyor...', 'loader');
     resultsPanel.style.display = 'block';
-    lucide.createIcons();
     
     try {
         const handleResults = (formattedResults) => {
@@ -596,9 +685,9 @@ async function performGeocoding(query, resultsPanelId = 'search-results', select
         };
         
         if (appState.provider === 'google' && appState.googleApiKey && window.google) {
-            // Google Autocomplete geocoder
+            // Google geocoder (triggered explicitly by Enter)
             const geocoder = new google.maps.Geocoder();
-            geocoder.geocode({ address: query }, (results, status) => {
+            geocoder.geocode({ address: normalizedQuery }, (results, status) => {
                 if (status === 'OK' && results.length > 0) {
                     handleResults(results.map(r => ({
                         name: r.formatted_address,
@@ -606,38 +695,35 @@ async function performGeocoding(query, resultsPanelId = 'search-results', select
                         lng: r.geometry.location.lng()
                     })));
                 } else {
-                    resultsPanel.innerHTML = '<div class="search-item">Bulunamadı.</div>';
+                    showSearchMessage(resultsPanel, 'Bulunamadı.');
                 }
             });
         } else {
             // OSM Nominatim Geocoder
-            const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=5&addressdetails=1`);
-            const data = await res.json();
-            
+            const data = await fetchNominatimResults(normalizedQuery);
+
             if (data.length > 0) {
-                handleResults(data.map(item => ({
-                    name: item.display_name,
-                    lat: parseFloat(item.lat),
-                    lng: parseFloat(item.lon)
-                })));
+                handleResults(data);
             } else {
-                resultsPanel.innerHTML = '<div class="search-item">Bulunamadı.</div>';
+                showSearchMessage(resultsPanel, 'Bulunamadı.');
             }
         }
     } catch (err) {
         console.error(err);
-        resultsPanel.innerHTML = '<div class="search-item">Arama sırasında hata oluştu.</div>';
+        showSearchMessage(resultsPanel, 'Arama sırasında hata oluştu.');
     }
 }
 
 function renderGeocodingResults(results, resultsPanelId = 'search-results', selectCallback = null) {
     const resultsPanel = document.getElementById(resultsPanelId);
-    resultsPanel.innerHTML = '';
+    resultsPanel.replaceChildren();
     
     results.forEach(item => {
         const div = document.createElement('div');
         div.className = 'search-item';
-        div.innerHTML = `<i data-lucide="map-pin"></i> <span>${item.name}</span>`;
+        div.appendChild(createLucideIcon('map-pin'));
+        div.appendChild(document.createTextNode(' '));
+        div.appendChild(createSafeTextElement(document, 'span', item.name));
         div.addEventListener('click', () => {
             resultsPanel.style.display = 'none';
             
@@ -916,7 +1002,7 @@ async function analyzeClosestRoad(lat, lng) {
         let lanes = null;
         
         if (tags.width) {
-            width = parseFloat(tags.width.replace(/[^\d.]/g, ''));
+            width = parseRoadWidth(tags.width);
         }
         if (tags.lanes) {
             lanes = parseInt(tags.lanes);
@@ -924,7 +1010,7 @@ async function analyzeClosestRoad(lat, lng) {
         
         // Fallback defaults from configuration
         const widthConfig = CONFIG.HIGHWAY_WIDTHS[highwayType] || CONFIG.HIGHWAY_WIDTHS.residential;
-        if (!width) {
+        if (width === null) {
             width = lanes ? lanes * 3.25 : widthConfig.width;
         }
         if (!lanes) {
@@ -1147,24 +1233,8 @@ async function calculateRoutes() {
             
             const processedSegments = processSlopeData(downsampledCoords);
             
-            // Calculate slope statistics
-            let totalClimb = 0;
-            let totalDescent = 0;
-            let maxSlope = 0;
-            let sumSlope = 0;
-            
-            processedSegments.forEach(seg => {
-                const elevDiff = seg.p2.elevation - seg.p1.elevation;
-                if (elevDiff > 0) totalClimb += elevDiff;
-                else totalDescent += Math.abs(elevDiff);
-                
-                if (Math.abs(seg.slope) > Math.abs(maxSlope)) {
-                    maxSlope = seg.slope;
-                }
-                sumSlope += Math.abs(seg.slope);
-            });
-            
-            const avgSlope = processedSegments.length > 0 ? (sumSlope / processedSegments.length) : 0;
+            // Calculate slope statistics using absolute maximum and distance weighting.
+            const slopeStats = calculateSlopeStats(processedSegments);
             
             appState.routesData.push({
                 name: route.name,
@@ -1173,10 +1243,10 @@ async function calculateRoutes() {
                 avgWidth: route.avgWidth,
                 minWidth: route.minWidth,
                 maxWidth: route.maxWidth,
-                maxSlope: maxSlope,
-                avgSlope: avgSlope,
-                totalClimb: Math.round(totalClimb),
-                totalDescent: Math.round(totalDescent),
+                maxAbsSlope: slopeStats.maxAbsSlope,
+                avgSlope: slopeStats.weightedAverageSlope,
+                totalClimb: Math.round(slopeStats.totalClimb),
+                totalDescent: Math.round(slopeStats.totalDescent),
                 coordinates: downsampledCoords,
                 segments: processedSegments
             });
@@ -1187,7 +1257,7 @@ async function calculateRoutes() {
         // Classification logic for routes:
         // 1. Default (En Hızlı): First route
         // 2. En Düz (Az Eğimli): Lowest max slope
-        // 3. En Geniş Yollar: Highest avg width
+        // 3. Tahmini Geniş Yollar: Highest estimated avg width
         classifyAndLabelRoutes();
         
         // Select Default Route (index 0) and draw it
@@ -1252,27 +1322,43 @@ function analyzeWidthsFromSteps(steps) {
     };
 }
 
+function createRouteBadge(text, className = '') {
+    return createSafeTextElement(document, 'span', text, `route-badge ${className}`.trim());
+}
+
+function createRouteMetaItem(iconName, text) {
+    const item = createSafeTextElement(document, 'div', '', 'route-meta-item');
+    item.appendChild(createLucideIcon(iconName));
+    item.appendChild(document.createTextNode(` ${text}`));
+    return item;
+}
+
+function createNarrowRoadMetric(iconName, label, value, valueColor) {
+    const item = document.createElement('div');
+    const icon = createLucideIcon(iconName);
+    icon.style.cssText = 'width: 12px; height: 12px; display: inline; vertical-align: middle; margin-right: 4px;';
+    item.appendChild(icon);
+    item.appendChild(document.createTextNode(`${label}: `));
+    const valueElement = createSafeTextElement(document, 'strong', value);
+    valueElement.style.color = valueColor;
+    item.appendChild(valueElement);
+    return item;
+}
+
 function classifyAndLabelRoutes() {
     const listContainer = document.getElementById('alternatives-list');
-    listContainer.innerHTML = '';
+    listContainer.replaceChildren();
     
     if (appState.routesData.length === 0) return;
     
-    // Sort routes to identify Flat (flattest), Wide (widest), and Shortest
-    let flattestIndex = 0;
-    let minMaxSlope = Infinity;
-    
+    // Compare routes by maximum absolute slope, estimated width, and distance.
+    const flattestIndex = findFlattestRouteIndex(appState.routesData);
     let widestIndex = 0;
     let maxAvgWidth = -Infinity;
-
     let shortestIndex = 0;
     let minDistance = Infinity;
     
     appState.routesData.forEach((route, idx) => {
-        if (route.maxSlope < minMaxSlope) {
-            minMaxSlope = route.maxSlope;
-            flattestIndex = idx;
-        }
         if (route.avgWidth > maxAvgWidth) {
             maxAvgWidth = route.avgWidth;
             widestIndex = idx;
@@ -1285,46 +1371,49 @@ function classifyAndLabelRoutes() {
     
     appState.routesData.forEach((route, idx) => {
         const card = document.createElement('div');
-        card.className = `route-card ${idx === appState.selectedRouteIndex ? 'active' : ''}`;
+        card.className = 'route-card';
+        if (idx === appState.selectedRouteIndex) card.classList.add('active');
+        const maxAbsSlope = Number.isFinite(route.maxAbsSlope) ? route.maxAbsSlope : 0;
+        const avgSlope = Number.isFinite(route.avgSlope) ? route.avgSlope : 0;
+
+        const header = document.createElement('div');
+        header.className = 'route-card-header';
+        const nameTag = createSafeTextElement(document, 'span', route.name, 'route-name-tag');
+        const duration = createSafeTextElement(document, 'span', `${Math.round(route.duration / 60)} dk`, 'route-duration');
         
-        // Badges setup
-        let badgesHtml = '';
         if (idx === 0) {
             card.classList.add('route-default');
-            badgesHtml += `<span class="route-badge badge-default">En Hızlı</span>`;
+            nameTag.appendChild(createRouteBadge('En Hızlı', 'badge-default'));
         }
         if (idx === flattestIndex && idx !== 0) {
             card.classList.add('route-flat');
-            badgesHtml += `<span class="route-badge badge-flat">En Düz (%${route.maxSlope.toFixed(1)})</span>`;
+            nameTag.appendChild(createRouteBadge(`En Düz (%${maxAbsSlope.toFixed(1)})`, 'badge-flat'));
         } else if (idx === flattestIndex) {
-            badgesHtml += `<span class="route-badge badge-flat">Az Eğimli</span>`;
+            nameTag.appendChild(createRouteBadge('Az Eğimli', 'badge-flat'));
         }
         if (idx === widestIndex && idx !== 0 && idx !== flattestIndex) {
             card.classList.add('route-wide');
-            badgesHtml += `<span class="route-badge badge-wide">Geniş Yol</span>`;
+            nameTag.appendChild(createRouteBadge('Tahmini Geniş Yol', 'badge-wide'));
         }
         if (idx === shortestIndex) {
-            badgesHtml += `<span class="route-badge" style="background-color: rgba(16, 185, 129, 0.15); color: #34d399; font-weight: 600;">En Kısa</span>`;
+            const shortestBadge = createRouteBadge('En Kısa');
+            shortestBadge.style.backgroundColor = 'rgba(16, 185, 129, 0.15)';
+            shortestBadge.style.color = '#34d399';
+            shortestBadge.style.fontWeight = '600';
+            nameTag.appendChild(shortestBadge);
         }
         
-        // Calculations format
-        const distKm = (route.distance / 1000).toFixed(1);
-        const durationMin = Math.round(route.duration / 60);
+        header.appendChild(nameTag);
+        header.appendChild(duration);
+        card.appendChild(header);
         
-        card.innerHTML = `
-            <div class="route-card-header">
-                <span class="route-name-tag">
-                    ${route.name}
-                    ${badgesHtml}
-                </span>
-                <span class="route-duration">${durationMin} dk</span>
-            </div>
-            <div class="route-meta-row">
-                <div class="route-meta-item"><i data-lucide="milestone"></i> ${distKm} km</div>
-                <div class="route-meta-item"><i data-lucide="trending-up"></i> Max: %${route.maxSlope.toFixed(1)}</div>
-                <div class="route-meta-item"><i data-lucide="scaling"></i> Gen: ${route.avgWidth.toFixed(1)}m</div>
-            </div>
-        `;
+        const metaRow = document.createElement('div');
+        metaRow.className = 'route-meta-row';
+        metaRow.appendChild(createRouteMetaItem('milestone', `${(route.distance / 1000).toFixed(1)} km`));
+        metaRow.appendChild(createRouteMetaItem('trending-up', `Max: %${maxAbsSlope.toFixed(1)}`));
+        metaRow.appendChild(createRouteMetaItem('activity', `Ort: %${avgSlope.toFixed(1)}`));
+        metaRow.appendChild(createRouteMetaItem('scaling', `Tahmini Gen: ${route.avgWidth.toFixed(1)}m`));
+        card.appendChild(metaRow);
         
         card.addEventListener('click', () => {
             selectRoute(idx);
@@ -1359,7 +1448,7 @@ function applyRouteConstraints() {
         if (oldBadge) oldBadge.remove();
         
         const isTooNarrow = minWidthFilter > 2 && route.minWidth < minWidthFilter;
-        const isTooSteep = maxSlopeFilter < 25 && route.maxSlope > maxSlopeFilter;
+        const isTooSteep = maxSlopeFilter < 25 && route.maxAbsSlope > maxSlopeFilter;
         
         const badgeSpan = document.createElement('span');
         badgeSpan.className = 'route-badge constraint-badge';
@@ -1370,18 +1459,18 @@ function applyRouteConstraints() {
             
             let reason = [];
             if (isTooNarrow) reason.push(`Dar (${route.minWidth.toFixed(1)}m)`);
-            if (isTooSteep) reason.push(`Dik (%${route.maxSlope.toFixed(1)})`);
+            if (isTooSteep) reason.push(`Dik (%${route.maxAbsSlope.toFixed(1)})`);
             
             badgeSpan.style.backgroundColor = 'rgba(239, 68, 68, 0.15)';
             badgeSpan.style.color = '#f87171';
-            badgeSpan.innerHTML = `⚠️ Uygun Değil (${reason.join(', ')})`;
+            badgeSpan.textContent = `⚠️ Uygun Değil (${reason.join(', ')})`;
         } else {
             card.style.opacity = '1';
             card.style.borderLeft = '4px solid #10b981';
             
             badgeSpan.style.backgroundColor = 'rgba(16, 185, 129, 0.15)';
             badgeSpan.style.color = '#34d399';
-            badgeSpan.innerHTML = `✓ Kriterlere Uygun`;
+            badgeSpan.textContent = '✓ Kriterlere Uygun';
         }
         
         // Append badge to the route-name-tag
@@ -1615,8 +1704,10 @@ function displayStats(segments, metadata, isRoute = false) {
     const surfaceVal = document.getElementById('detail-surface');
     const speedVal = document.getElementById('detail-speed');
     
+    const slopeStats = calculateSlopeStats(segments);
+
     // 1. Calculate distance
-    let totalDist = segments.reduce((sum, seg) => sum + seg.distance, 0);
+    const totalDist = slopeStats.totalDistance;
     if (totalDist >= 1000) {
         distanceVal.textContent = (totalDist / 1000).toFixed(2);
         distanceUnit.textContent = "km";
@@ -1633,29 +1724,15 @@ function displayStats(segments, metadata, isRoute = false) {
     const maxW = metadata.maxWidth !== undefined ? metadata.maxWidth : metadata.width;
     const rangeEl = document.getElementById('stat-width-range');
     if (rangeEl) {
-        rangeEl.textContent = `En Dar: ${minW.toFixed(1)}m | En Geniş: ${maxW.toFixed(1)}m`;
+        rangeEl.textContent = `Tahmini aralık: ${minW.toFixed(1)}m - ${maxW.toFixed(1)}m`;
     }
     
     // 3. Slope stats
-    let maxSlope = 0;
-    let sumSlope = 0;
-    let totalClimb = 0;
-    let totalDescent = 0;
-    
-    segments.forEach(seg => {
-        const absSlope = Math.abs(seg.slope);
-        if (absSlope > maxSlope) maxSlope = absSlope;
-        sumSlope += absSlope;
-        
-        const hDiff = seg.p2.elevation - seg.p1.elevation;
-        if (hDiff > 0) totalClimb += hDiff;
-        else totalDescent += Math.abs(hDiff);
-    });
-    
-    const avgSlope = segments.length > 0 ? (sumSlope / segments.length) : 0;
+    const maxSlope = slopeStats.maxAbsSlope;
+    const avgSlope = slopeStats.weightedAverageSlope;
     
     maxSlopeVal.textContent = maxSlope.toFixed(1);
-    maxSlopeDesc.textContent = `Yükseklik Farkı: ${Math.round(totalClimb)}m ▲ | ${Math.round(totalDescent)}m ▼`;
+    maxSlopeDesc.textContent = `Yükseklik Farkı: ${Math.round(slopeStats.totalClimb)}m ▲ | ${Math.round(slopeStats.totalDescent)}m ▼`;
     
     avgSlopeVal.textContent = avgSlope.toFixed(1);
     avgSlopeDesc.textContent = getSlopeCategoryText(avgSlope);
@@ -1994,8 +2071,8 @@ async function findNarrowRoadsInViewport() {
             const highwayConfig = CONFIG.HIGHWAY_WIDTHS[highway] || CONFIG.HIGHWAY_WIDTHS.residential;
             
             if (tags.width) {
-                const parsedWidth = parseFloat(tags.width);
-                if (!isNaN(parsedWidth)) width = parsedWidth;
+                const parsedWidth = parseRoadWidth(tags.width);
+                if (parsedWidth !== null) width = parsedWidth;
             } else if (tags.lanes) {
                 const parsedLanes = parseInt(tags.lanes);
                 if (!isNaN(parsedLanes)) {
@@ -2098,7 +2175,7 @@ async function findNarrowRoadsInViewport() {
                         dashArray: '5, 8'
                     }).addTo(appState.leafletMapInstance);
                     
-                    poly.bindTooltip(`${road.name} (${road.width.toFixed(1)}m)`, {
+                    poly.bindTooltip(createSafeTextElement(document, 'span', `${road.name} (${road.width.toFixed(1)}m)`), {
                         sticky: true
                     });
                     
@@ -2133,20 +2210,32 @@ async function findNarrowRoadsInViewport() {
         narrowestRoads.forEach((road, index) => {
             const card = document.createElement('div');
             card.className = 'route-card';
-            card.style = 'border-left: 4px solid #a855f7; margin-bottom: 8px; cursor: pointer;';
-            card.innerHTML = `
-                <div class="route-card-header">
-                    <span class="route-badge" style="background-color: rgba(168, 85, 247, 0.15); color: #c084fc;">#${index + 1}</span>
-                    <span class="route-name" style="font-weight: 600;">${road.name}</span>
-                </div>
-                <div class="route-card-meta" style="margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                    <div><i data-lucide="scaling" style="width: 12px; height: 12px; display: inline; vertical-align: middle; margin-right: 4px;"></i> Genişlik: <strong style="color: #a855f7;">${road.width.toFixed(1)}m</strong></div>
-                    <div><i data-lucide="info" style="width: 12px; height: 12px; display: inline; vertical-align: middle; margin-right: 4px;"></i> Tip: <strong>${road.highwayLabel}</strong></div>
-                </div>
-                <button class="btn btn-secondary" style="width: 100%; margin-top: 8px; padding: 6px; font-size: 0.8rem; display: flex; align-items: center; justify-content: center; gap: 4px;">
-                    <i data-lucide="eye" style="width: 14px; height: 14px;"></i> Haritada Odaklan
-                </button>
-            `;
+            card.style.cssText = 'border-left: 4px solid #a855f7; margin-bottom: 8px; cursor: pointer;';
+
+            const header = document.createElement('div');
+            header.className = 'route-card-header';
+            const rankBadge = createRouteBadge(`#${index + 1}`);
+            rankBadge.style.backgroundColor = 'rgba(168, 85, 247, 0.15)';
+            rankBadge.style.color = '#c084fc';
+            const roadName = createSafeTextElement(document, 'span', road.name, 'route-name');
+            roadName.style.fontWeight = '600';
+            header.appendChild(rankBadge);
+            header.appendChild(roadName);
+            card.appendChild(header);
+
+            const meta = document.createElement('div');
+            meta.className = 'route-card-meta';
+            meta.style.cssText = 'margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;';
+            meta.appendChild(createNarrowRoadMetric('scaling', 'Tahmini genişlik', `${road.width.toFixed(1)}m`, '#a855f7'));
+            meta.appendChild(createNarrowRoadMetric('info', 'Tip', road.highwayLabel, '#fff'));
+            card.appendChild(meta);
+
+            const focusButton = document.createElement('button');
+            focusButton.className = 'btn btn-secondary';
+            focusButton.style.cssText = 'width: 100%; margin-top: 8px; padding: 6px; font-size: 0.8rem; display: flex; align-items: center; justify-content: center; gap: 4px;';
+            focusButton.appendChild(createLucideIcon('eye'));
+            focusButton.appendChild(document.createTextNode(' Haritada Odaklan'));
+            card.appendChild(focusButton);
             
             // Add click event to focus
             card.addEventListener('click', (e) => {
@@ -2170,11 +2259,10 @@ async function findNarrowRoadsInViewport() {
     }
 }
 
-// Service Worker Registration disabled for development to prevent caching issues
-// if ('serviceWorker' in navigator) {
-//     window.addEventListener('load', () => {
-//         navigator.serviceWorker.register('sw.js')
-//             .then(reg => console.log('Service Worker registered:', reg.scope))
-//             .catch(err => console.log('Service Worker registration failed:', err));
-//     });
-// }
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js')
+            .then(reg => console.log('Service Worker registered:', reg.scope))
+            .catch(err => console.log('Service Worker registration failed:', err));
+    });
+}
