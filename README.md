@@ -48,6 +48,8 @@ npx http-server -p 8000
 
 Kamuya açık Nominatim servisi autocomplete için kullanılmaz; adres araması kullanıcı Enter'a bastığında ve en az üç karakterlik sorguyla yapılır. Üretimde autocomplete gerekiyorsa Photon, Pelias veya uygun bir ticari geocoding sağlayıcısı kullanılmalıdır.
 
+Kamuya açık Nominatim üretim ölçeğinde bir servis olarak kabul edilmemelidir; yüksek trafik için Photon, Pelias, ticari bir sağlayıcı veya sunucu tarafı proxy tercih edilmelidir.
+
 ## Testler
 
 Saf analiz yardımcıları Node'un yerleşik test sistemiyle çalıştırılabilir:
