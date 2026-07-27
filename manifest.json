@@ -1,0 +1,22 @@
+{
+  "name": "Yol Analiz: Harita Eğim & Genişlik",
+  "short_name": "YolAnaliz",
+  "description": "Yolların genişliğini ve eğimini gösteren interaktif harita analizi uygulaması.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0d0e12",
+  "theme_color": "#0d0e12",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ]
+}

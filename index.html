@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <script>
+        // Force unregister service workers and clear caches once to bypass aggressive caching
+        if (!sessionStorage.getItem('ra_cache_cleared')) {
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations().then(registrations => {
+                    for (let reg of registrations) {
+                        reg.unregister();
+                    }
+                });
+            }
+            if ('caches' in window) {
+                caches.keys().then(keys => {
+                    Promise.all(keys.map(k => caches.delete(k))).then(() => {
+                        sessionStorage.setItem('ra_cache_cleared', 'true');
+                        window.location.reload();
+                    });
+                });
+            } else {
+                sessionStorage.setItem('ra_cache_cleared', 'true');
+                window.location.reload();
+            }
+        }
+
+        window.onerror = function(message, source, lineno, colno, error) {
+            let errDiv = document.getElementById('debug-error-console');
+            if (!errDiv) {
+                errDiv = document.createElement('div');
+                errDiv.id = 'debug-error-console';
+                errDiv.style = 'position: fixed; top: 0; left: 0; width: 100%; background: rgba(239, 68, 68, 0.95); color: white; padding: 10px; z-index: 99999; font-family: monospace; font-size: 12px; max-height: 150px; overflow-y: auto; box-shadow: 0 4px 10px rgba(0,0,0,0.5);';
+                document.body.appendChild(errDiv);
+            }
+            errDiv.innerHTML += `<div><strong>Hata:</strong> ${message} <br><small>Dosya: ${source} (Satır: ${lineno})</small></div><hr style="border-color: rgba(255,255,255,0.2); margin: 5px 0;">`;
+            return false;
+        };
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Yol Genişliği & Eğim Analiz Haritası</title>
+    
+    <!-- Google Fonts - Inter & Outfit -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Leaflet CSS for Fallback Map -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <!-- Lucide Icons CDN -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <!-- Custom CSS Styles -->
+    <link rel="stylesheet" href="styles.css">
+    
+    <!-- PWA Manifest & Theme Color -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#0d0e12">
+    <link rel="apple-touch-icon" href="icons/icon-192.png">
+</head>
+<body class="dark-theme">
+    
+    <div class="app-container">
+        
+        <!-- Sidebar Panel (Masaüstünde sol, mobilde alt çekmece) -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="logo-area">
+                    <div class="logo-icon">
+                        <i data-lucide="activity"></i>
+                    </div>
+                    <div>
+                        <h1>YolAnaliz</h1>
+                        <span class="subtitle">Eğim & Genişlik Haritası</span>
+                    </div>
+                </div>
+                <button class="icon-btn" id="settings-btn" title="Ayarlar">
+                    <i data-lucide="settings"></i>
+                </button>
+            </div>
+            
+            <!-- Arama ve Konum Belirleme -->
+            <div class="search-section">
+                <div class="search-box">
+                    <i data-lucide="search" class="search-icon"></i>
+                    <input type="text" id="address-search" placeholder="Şehir veya cadde ara...">
+                    <button class="clear-btn" id="clear-search-btn" style="display: none;">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+                <div class="search-results" id="search-results" style="display: none;"></div>
+            </div>
+
+            <!-- Mod Seçici -->
+            <div class="mode-tabs">
+                <button class="tab-btn active" id="tab-click" data-mode="click">
+                    <i data-lucide="mouse-pointer-click"></i> Yol Seç
+                </button>
+                <button class="tab-btn" id="tab-route" data-mode="route">
+                    <i data-lucide="navigation"></i> Rota Çiz
+                </button>
+                <button class="tab-btn" id="tab-narrow" data-mode="narrow">
+                    <i data-lucide="alert-triangle"></i> Dar Yolları Bul
+                </button>
+            </div>
+
+            <!-- Rota Kontrolleri Sabit Alan (Yalnızca Rota Çiz modunda görünür) -->
+            <div id="route-controls-sticky" style="display: none; padding: 16px 20px 12px 20px; border-bottom: 1px solid var(--border-color); background-color: var(--bg-surface);">
+                <div class="route-inputs">
+                    <div class="input-group" style="position: relative;">
+                        <span class="input-marker start">●</span>
+                        <input type="text" id="route-start" placeholder="Başlangıç noktası ara veya seç...">
+                        <button class="map-pick-btn" id="pick-start-btn" title="Haritadan Seç">
+                            <i data-lucide="map-pin"></i>
+                        </button>
+                        <div class="search-results route-suggestions" id="start-suggestions" style="display: none;"></div>
+                    </div>
+                    <div class="input-group" style="position: relative;">
+                        <span class="input-marker end">■</span>
+                        <input type="text" id="route-end" placeholder="Bitiş noktası ara veya seç...">
+                        <button class="map-pick-btn" id="pick-end-btn" title="Haritadan Seç">
+                            <i data-lucide="map-pin"></i>
+                        </button>
+                        <div class="search-results route-suggestions" id="end-suggestions" style="display: none;"></div>
+                    </div>
+                    <button class="swap-btn" id="swap-route-btn" title="Yönü Değiştir">
+                        <i data-lucide="arrow-up-down"></i>
+                    </button>
+                </div>
+
+                <!-- Ulaşım Modu Seçici -->
+                <div class="transport-mode-selector" style="display: flex; gap: 8px; margin-top: 12px; margin-bottom: 4px;">
+                    <button class="transport-btn active" data-mode="driving" title="Araba" style="flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.02); color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; transition: all 0.2s;">
+                        <i data-lucide="car" style="width: 16px; height: 16px;"></i>
+                        <span style="font-size: 0.7rem; font-weight: 500;">Araba</span>
+                    </button>
+                    <button class="transport-btn" data-mode="foot" title="Yaya / Yürüyüş" style="flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.02); color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; transition: all 0.2s;">
+                        <i data-lucide="footprints" style="width: 16px; height: 16px;"></i>
+                        <span style="font-size: 0.7rem; font-weight: 500;">Yaya</span>
+                    </button>
+                    <button class="transport-btn" data-mode="bicycle" title="Bisiklet" style="flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.02); color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; transition: all 0.2s;">
+                        <i data-lucide="bike" style="width: 16px; height: 16px;"></i>
+                        <span style="font-size: 0.7rem; font-weight: 500;">Bisiklet</span>
+                    </button>
+                    <button class="transport-btn" data-mode="transit" title="Toplu Taşıma" style="flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.02); color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; transition: all 0.2s;">
+                        <i data-lucide="bus" style="width: 16px; height: 16px;"></i>
+                        <span style="font-size: 0.7rem; font-weight: 500;">Toplu Taşıma</span>
+                    </button>
+                </div>
+
+                <!-- Rota Kısıtlamaları (Akıllı Filtreler) -->
+                <div class="constraints-section" style="margin-top: 12px; padding: 14px; border-radius: 10px; border: 1px solid rgba(59, 130, 246, 0.2); background: rgba(59, 130, 246, 0.03); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);">
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px; cursor: pointer;" id="toggle-constraints-btn">
+                        <i data-lucide="sliders" style="width: 16px; height: 16px; color: #3b82f6;"></i>
+                        <h4 style="margin: 0; font-size: 0.88rem; font-weight: 600; color: #fff; letter-spacing: 0.3px;">Akıllı Rota Kısıtlayıcı</h4>
+                        <i data-lucide="chevron-down" id="constraints-arrow" style="width: 14px; height: 14px; margin-left: auto; color: #9ca3af; transition: transform 0.2s; transform: rotate(180deg);"></i>
+                    </div>
+                    <div id="constraints-body" style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
+                                <label style="font-size: 0.75rem; color: #9ca3af; margin-bottom: 0;">Min. Yol Genişliği</label>
+                                <span id="constraint-width-val" style="font-size: 0.75rem; font-weight: 600; color: #3b82f6;">Sınırsız</span>
+                            </div>
+                            <input type="range" id="constraint-min-width" min="2" max="10" step="0.5" value="2" style="width: 100%; accent-color: #3b82f6; cursor: pointer;">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 4px;">
+                                <label style="font-size: 0.75rem; color: #9ca3af; margin-bottom: 0;">Maks. Yol Eğimi</label>
+                                <span id="constraint-slope-val" style="font-size: 0.75rem; font-weight: 600; color: #3b82f6;">Sınırsız</span>
+                            </div>
+                            <input type="range" id="constraint-max-slope" min="3" max="25" step="1" value="25" style="width: 100%; accent-color: #3b82f6; cursor: pointer;">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- İçerik Alanları -->
+            <div class="panel-content">
+                
+                <!-- Yol Seç Modu Bilgisi -->
+                <div id="click-mode-info" class="mode-info-panel">
+                    <div class="info-card">
+                        <i data-lucide="info" class="info-icon"></i>
+                        <p>Harita üzerinde detaylarını görmek istediğiniz herhangi bir <strong>yola tıklayın</strong> veya yukarıdan bir yer aratın.</p>
+                    </div>
+                </div>
+
+                <!-- Rota Çiz Modu Paneli -->
+                <div id="route-mode-panel" class="mode-info-panel" style="display: none;">
+                    <div class="route-alternatives" id="route-alternatives-container" style="display: none;">
+                        <h3>Rota Seçenekleri</h3>
+                        <div class="alternatives-list" id="alternatives-list">
+                            <!-- JS dinamik dolduracak -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dar Yolları Bul Modu Paneli -->
+                <div id="narrow-mode-panel" class="mode-info-panel" style="display: none;">
+                    <div class="info-card" style="margin-bottom: 16px;">
+                        <i data-lucide="info" class="info-icon"></i>
+                        <p>Haritayı analiz etmek istediğiniz bölgeye getirin (en az sokak düzeyinde yakınlaşın) ve aşağıdaki butona tıklayın.</p>
+                    </div>
+                    
+                    <button class="btn btn-primary" id="find-narrow-roads-btn" style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; font-weight: 600;">
+                        <i data-lucide="alert-triangle"></i> Bölgedeki Dar Yolları Bul
+                    </button>
+                    
+                    <div class="route-alternatives" id="narrow-roads-container" style="display: none; margin-top: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <h3 style="margin-bottom: 0;">Bölgedeki En Dar Yollar</h3>
+                            <button class="btn btn-secondary" id="clear-narrow-roads-btn" style="padding: 4px 8px; font-size: 0.75rem;">Temizle</button>
+                        </div>
+                        <div class="alternatives-list" id="narrow-roads-list">
+                            <!-- JS dinamik dolduracak -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- İstatistikler Dashboard (Yol veya Rota seçildiğinde görünecek) -->
+                <div class="stats-panel" id="stats-panel" style="display: none;">
+                    <div class="divider"></div>
+                    <div class="section-title">
+                        <span id="stats-title">Seçilen Yol Detayları</span>
+                    </div>
+
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <span class="stat-label">Toplam Mesafe</span>
+                            <div class="stat-value-group">
+                                <span class="stat-value" id="stat-distance">-</span>
+                                <span class="stat-unit" id="stat-distance-unit">m</span>
+                            </div>
+                            <i data-lucide="milestone" class="card-bg-icon"></i>
+                        </div>
+                        
+                        <div class="stat-card">
+                            <span class="stat-label">Ortalama Genişlik</span>
+                            <div class="stat-value-group">
+                                <span class="stat-value" id="stat-width">-</span>
+                                <span class="stat-unit">m</span>
+                            </div>
+                            <span class="stat-sub" id="stat-width-detail">Şerit sayısı: -</span>
+                            <span class="stat-sub" id="stat-width-range" style="display: block; margin-top: 4px; color: var(--text-secondary); font-weight: 500;">En Dar: -m | En Geniş: -m</span>
+                            <i data-lucide="scaling" class="card-bg-icon"></i>
+                        </div>
+
+                        <div class="stat-card">
+                            <span class="stat-label">Maksimum Eğim</span>
+                            <div class="stat-value-group">
+                                <span class="stat-value" id="stat-max-slope">-</span>
+                                <span class="stat-unit">%</span>
+                            </div>
+                            <span class="stat-sub" id="stat-max-slope-desc">-</span>
+                            <i data-lucide="trending-up" class="card-bg-icon"></i>
+                        </div>
+
+                        <div class="stat-card">
+                            <span class="stat-label">Ortalama Eğim</span>
+                            <div class="stat-value-group">
+                                <span class="stat-value" id="stat-avg-slope">-</span>
+                                <span class="stat-unit">%</span>
+                            </div>
+                            <span class="stat-sub" id="stat-avg-slope-desc">-</span>
+                            <i data-lucide="activity" class="card-bg-icon"></i>
+                        </div>
+                    </div>
+
+                    <!-- Ekstra Yol Detayları -->
+                    <div class="extra-details">
+                        <div class="detail-row">
+                            <span class="detail-lbl">Yol Türü:</span>
+                            <span class="detail-val" id="detail-road-type">-</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-lbl">Yol Yüzeyi:</span>
+                            <span class="detail-val" id="detail-surface">-</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-lbl">Hız Limiti:</span>
+                            <span class="detail-val" id="detail-speed">-</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Harita Konteyneri -->
+        <main class="map-container">
+            <div id="map"></div>
+            
+            <!-- Harita Üstü Kontroller (Masaüstü ve Mobil için) -->
+            <div class="map-overlays">
+                <!-- GPS Butonu -->
+                <button class="map-action-btn" id="my-location-btn" title="Konumuma Git">
+                    <i data-lucide="locate"></i>
+                </button>
+            </div>
+            
+            <!-- Aktif Rota / Yol Bilgilendirme Bannerı (Mobilde üste yapışık) -->
+            <div class="mobile-info-banner" id="mobile-info-banner" style="display: none;">
+                <div class="banner-content">
+                    <span class="banner-title" id="banner-title">Seçilen Yol</span>
+                    <span class="banner-desc" id="banner-desc">Eğim: - | Genişlik: -</span>
+                </div>
+                <button class="close-banner-btn" id="close-banner-btn">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+        </main>
+
+        <!-- Eğim ve Grafik Alt Paneli (Açılır-Kapanır) -->
+        <div class="bottom-sheet" id="bottom-sheet" style="display: none;">
+            <div class="sheet-header">
+                <div class="drag-handle"></div>
+                <div class="sheet-title-row">
+                    <div class="sheet-title-info">
+                        <i data-lucide="area-chart"></i>
+                        <h3>Yükseklik & Eğim Profili</h3>
+                    </div>
+                    <button class="close-sheet-btn" id="close-sheet-btn">
+                        <i data-lucide="chevron-down"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="sheet-content">
+                <div class="chart-container">
+                    <canvas id="elevation-chart"></canvas>
+                </div>
+                <div class="chart-legend">
+                    <span class="legend-item"><span class="legend-color flat"></span> Düz (&lt;3%)</span>
+                    <span class="legend-item"><span class="legend-color moderate"></span> Hafif (3-6%)</span>
+                    <span class="legend-item"><span class="legend-color steep"></span> Dik (6-10%)</span>
+                    <span class="legend-item"><span class="legend-color very-steep"></span> Çok Dik (&gt;10%)</span>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Ayarlar Pop-up Penceresi (Settings Modal) -->
+    <div class="modal-overlay" id="settings-modal" style="display: none;">
+        <div class="modal-content glass-effect">
+            <div class="modal-header">
+                <h2>Harita ve Servis Ayarları</h2>
+                <button class="close-modal-btn" id="close-settings-modal-btn">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <form id="settings-form">
+                    <div class="form-group">
+                        <label for="provider-select">Harita Sağlayıcısı & Görünüm</label>
+                        <select id="provider-select">
+                            <option value="osm_standard">OpenStreetMap Standart (Açık Tema - Güvenli)</option>
+                            <option value="osm_dark">CARTO Dark Matter (Koyu Tema)</option>
+                            <option value="esri_street">Esri Yol Haritası (Hızlı)</option>
+                            <option value="esri_satellite">Esri Uydu Haritası</option>
+                            <option value="google">Google Maps (API Anahtarı Gerekir)</option>
+                        </select>
+                    </div>
+                    
+                    <div class="form-group" id="google-key-group" style="display: none;">
+                        <label for="google-api-key">Google Maps API Anahtarı</label>
+                        <div class="input-with-action">
+                            <input type="password" id="google-api-key" placeholder="AIzaSy...">
+                            <button type="button" class="toggle-password-btn" id="toggle-api-key-btn">
+                                <i data-lucide="eye"></i>
+                            </button>
+                        </div>
+                        <p class="help-text">API anahtarınız sadece tarayıcınızın yerel depolama alanında (localStorage) saklanır, hiçbir harici sunucuya iletilmez.</p>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="default-zoom-loc">Varsayılan Şehir</label>
+                        <select id="default-zoom-loc">
+                            <option value="istanbul">İstanbul</option>
+                            <option value="ankara">Ankara</option>
+                            <option value="izmir">İzmir</option>
+                            <option value="san_francisco">San Francisco (Dik Sokaklar)</option>
+                        </select>
+                    </div>
+
+                    <div class="modal-actions">
+                        <button type="button" class="btn btn-secondary" id="reset-settings-btn">Varsayılana Dön</button>
+                        <button type="submit" class="btn btn-primary">Kaydet ve Yenile</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Leaflet JS for Fallback Map -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <!-- Main Application JS -->
+    <script src="app.js"></script>
+
+</body>
+</html>

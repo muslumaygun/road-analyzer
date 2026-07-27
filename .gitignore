@@ -1,0 +1,11 @@
+# Temporary files
+*.log
+*.tmp
+test_routing.py
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Node dependencies (if initialized later)
+node_modules/
