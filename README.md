@@ -50,6 +50,14 @@ Kamuya açık Nominatim servisi autocomplete için kullanılmaz; adres araması 
 
 Kamuya açık Nominatim üretim ölçeğinde bir servis olarak kabul edilmemelidir; yüksek trafik için Photon, Pelias, ticari bir sağlayıcı veya sunucu tarafı proxy tercih edilmelidir.
 
+## Geçilebilirlik Profilleri
+
+Uygulama Karavan, Panelvan / Nakliye, Tekerlekli Sandalye, Bebek Arabası ve Bisiklet için hazır profiller sunar. Kullanıcı, gerekli minimum genişlik ve kabul edilen maksimum eğim değerlerini belirleyebildiği tek bir Özel Profil de kaydedebilir. Aktif profil ve özel profil değerleri yalnızca tarayıcının `localStorage` alanında saklanır.
+
+Yol veya rota sonucu profil ölçütlerine göre **Geçer**, **Riskli**, **Geçmez** ya da veri yetersizse **Yetersiz Veri** olarak gösterilir. OSM genişlik etiketi ve yol sınıfından türetilen tahmini genişlik ayrı güven seviyeleriyle değerlendirilir; tahmini genişlik tek başına kesin bir geçiş sonucu üretmez.
+
+Profil eşikleri bu sürümün ürün varsayımlarıdır, yasal veya teknik standart değildir. Sonuçlar OSM, yükseklik servisi ve tahmini yol verilerine dayanır; kesin geçiş garantisi vermez.
+
 ## Testler
 
 Saf analiz yardımcıları Node'un yerleşik test sistemiyle çalıştırılabilir:
