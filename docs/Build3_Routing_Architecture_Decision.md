@@ -2,7 +2,7 @@
 
 **Araştırma tarihi:** 28 Temmuz 2026  
 **Kapsam:** Mimari araştırma ve karar; uygulama kodu entegrasyonu bu Build’in kapsamında değildir.  
-**Karar özeti:** MVP’de ince bir backend proxy arkasında managed openrouteservice; mevcut OSRM yalnızca açıkça etiketlenmiş `post_analyzed_only` fallback; uzun vadeli self-host adayı Valhalla.
+**Karar özeti:** MVP/PoC için ince bir backend proxy arkasında HeiGIT-hosted public openrouteservice API; mevcut OSRM yalnızca açıkça etiketlenmiş `post_analyzed_only` fallback; uzun vadeli self-host adayı Valhalla.
 
 Bu rapor, Road Analyzer’ın rota üretiminde profil kısıtlarını gerçekten uygulayabilmesi için motor ve dağıtım seçeneklerini karşılaştırır. “Gerçek kısıtlı rota”, rotanın üretildiği sırada ilgili kısıtın rota motorunun maliyet/erişim hesabına girmiş olmasıdır. Bir rotayı sonradan genişlik ve eğim açısından puanlamak aynı şey değildir.
 
@@ -26,7 +26,9 @@ openrouteservice bu adaylar içinde MVP’ye en az özel motor geliştirmesiyle 
 
 Bu seçim kusursuz değildir. ORS public API’de `custom_model` kullanımı doğrulanmış değildir; güncel backend dokümanı bunun public API’de hiçbir profil için kullanılmadığını söyler. Bu yüzden ORS ile “her profil için keyfi genişlik + keyfi yüzde eğim” vaadi MVP kararı değildir. [ORS custom models](https://giscience.github.io/openrouteservice/api-reference/endpoints/directions/custom-models)
 
-**Tek karar:** MVP motoru **openrouteservice managed API**, ikinci tercih **GraphHopper**, mevcut fallback **OSRM post-analysis**, uzun vadeli self-host adayı **Valhalla**.
+**Tek karar:** MVP/PoC için ilk sağlayıcı, ince bir backend proxy arkasında **HeiGIT-hosted public openrouteservice API**'dir; ikinci tercih **GraphHopper**, mevcut fallback **OSRM post-analysis**, uzun vadeli self-host adayı **Valhalla**.
+
+Buradaki “MVP”, teknik PoC ve erken ürün adayı anlamındadır; public API production garantili kurumsal managed hizmet olarak sunulmamaktadır. Production SLA doğrulanmadı. Ticari kullanım koşulları ve gerekli plan/sözleşme Build 3.2 öncesinde doğrulanmalıdır. PoC başarılı olsa bile production kararı kota, kullanım koşulları, destek ve SLA doğrulamasına bağlıdır.
 
 ## 2. Mevcut Sistem
 
@@ -143,6 +145,22 @@ ORS ayrıca `avoid_features` ile highways, tollways, ferries, fords ve steps gib
 
 Public API’de alternatif rota sayısı en fazla 3, sürüş mesafesi 6.000 km, wheelchair kısıtlı profil mesafesi 300 km ve elevation vertex sayısı 2.000 olarak yayımlanmıştır. [ORS API restrictions](https://openrouteservice.org/restrictions/) Public services sayfası da global directions, wheelchair ve heavy vehicle modlarını ve araç özelliklerine göre kısıtlamayı açıklar. [ORS services](https://openrouteservice.org/services/)
 
+**ORS public endpoint geçişi:** 28 Nisan 2026 tarihli [resmî ORS duyurusuna](https://ask.openrouteservice.org/t/deprecating-api-openrouteservice-org-in-favour-of-api-heigit-org/7912) göre `api.openrouteservice.org` deprecated durumdadır ve planlanan kapanış tarihi 24 Ağustos 2026’dır. Build 3.2 PoC eski endpoint’i kullanmamalıdır. Provider adapter içinde ORS base URL sabit kodlanmamalı; environment/deployment configuration ile belirlenmelidir. Varsayılan PoC base URL’i `https://api.heigit.org/openrouteservice/v2` olmalıdır.
+
+Örnek dönüşüm:
+
+```text
+Eski:
+https://api.openrouteservice.org/v2/directions/{profile}
+
+Yeni:
+https://api.heigit.org/openrouteservice/v2/directions/{profile}
+```
+
+Eski hostun geçici olarak çalışması yeni entegrasyonlarda kullanılacağı anlamına gelmez. Duyuruya göre `api.heigit.org` için CORS Mayıs 2026’da düzeltilmiştir; yine de secret, quota ve provider değişimi sınırı için backend proxy önerisi değişmez.
+
+HeiGIT-hosted public API için production SLA bu araştırmada doğrulanmadı; ticari kullanım koşulları, destek ve gerekli sözleşme ayrıca kontrol edilmelidir.
+
 `custom_model` ORS’nin self-hosted graph build’inde encoder option ile etkinleştirilebilir; ancak güncel docs bunu deneysel ve public API’de hiçbir profil için kullanılamaz olarak belirtir. Bu nedenle karavan/panelvan boyutları ve wheelchair alanları tek adaptörle büyük ölçüde karşılanabilir; keyfi yüzde eğim, özel yüzey modeli veya her kullanıcı alanını özgürce custom model’e taşıma public MVP’de karşılanamaz.
 
 **Açık soru cevabı — karavan, panelvan ve wheelchair tek ORS adaptörüyle ne ölçüde karşılanabilir?**
@@ -205,7 +223,7 @@ Hücrelerin ilk ifadesi istenen dört durumdan biridir; kısa açıklama teknik 
 | --- | --- | --- | --- | --- |
 | Açık kaynak | Destekli — public GitHub repository | Destekli — public GitHub repository | Destekli — public GitHub repository | Destekli — public GitHub repository |
 | Lisans | Destekli — BSD-2-Clause biçimindeki resmi license text | Destekli — GPL-3.0; repository’de LGPL bileşenleri de listelenir | Destekli — Apache-2.0 | Destekli — MIT |
-| Yönetilen API | Doğrulanamadı — public demo endpoint var, üretim SLA’sı yok | Destekli — public API ve API key akışı var | Destekli — hosted Directions API ve planlar var | Doğrulanamadı — public demo var, managed üretim sözleşmesi yok |
+| Yönetilen API | Doğrulanamadı — public demo endpoint var, üretim SLA’sı yok | Kısmen destekli — HeiGIT-hosted public API ve API key akışı vardır; production SLA ve ticari sözleşme bu araştırmada doğrulanmadı. | Destekli — hosted Directions API ve planlar var | Doğrulanamadı — public demo var, managed üretim sözleşmesi yok |
 | Self-host desteği | Destekli — extract/contract/serve akışı | Destekli — Docker/JAR ve OSM extract | Destekli — standalone Java server | Destekli — Docker/source/tiled graph |
 | Sorgu bazında dinamik genişlik | Desteklenmiyor — Lua profile preprocess tasarımı | Destekli — `driving-hgv.width`, wheelchair `minimum_width` | Kısmen destekli — encoded value/custom model profile’e bağlı | Destekli — truck `width` ve OSM restrictions |
 | Sorgu bazında dinamik eğim | Desteklenmiyor — documented query parametresi yok | Kısmen destekli — wheelchair eğimi discrete, cycling preference; keyfi driving slope public custom model değil | Kısmen destekli — `average_slope`/custom model hazırlığı gerekir | Kısmen destekli — `use_hills` preference; keyfi hard yüzde yok |
@@ -238,7 +256,7 @@ Matristeki lisans, custom model, API ve işletim iddiaları için başlıca kayn
 
 ## 7. Mimari Seçenekler
 
-### Seçenek A — Browser’dan doğrudan managed rota API’si
+### Seçenek A — Browser’dan doğrudan hosted public rota API’si
 
 ```text
 Frontend → Routing API
@@ -254,15 +272,15 @@ Frontend → Routing API
 
 **MVP:** Sadece anahtarsız, açıkça düşük güvenli bir deneme için uygun. Üretim constrained routing için önerilmez.
 
-### Seçenek B — İnce backend proxy ve managed rota API’si
+### Seçenek B — İnce backend proxy ve hosted public rota API’si
 
 ```text
-Frontend → Road Analyzer Routing API → Managed Routing API
+Frontend → Road Analyzer Routing API → Hosted Public Routing API
 ```
 
 **Avantajlar:** Secret backend’de tutulur; profil, koordinat, mesafe ve alternatif sayısı sunucuda doğrulanır; provider adapter ile motor değişimi kolaylaşır; rate limit, cache, timeout, maliyet ve fallback tek yerde yönetilir; `constraintMode` ve `appliedConstraints` merkezi olarak zorunlu kılınır.
 
-**Dezavantajlar:** Küçük de olsa backend/deployment gerekir; managed kota/maliyet devam eder; provider’ın desteklemediği alanlar yine gerçek hard constraint’e dönüşmez.
+**Dezavantajlar:** Küçük de olsa backend/deployment gerekir; hosted public API kota/maliyet bağımlılığı devam eder; provider’ın desteklemediği alanlar yine gerçek hard constraint’e dönüşmez.
 
 **Güvenlik:** Önerilen boundary. Frontend yalnızca Road Analyzer sözleşmesini görür; raw provider response ve key dışarı çıkmaz.
 
@@ -290,7 +308,7 @@ flowchart LR
     API[Road Analyzer Routing API]
     V[Provider Adapter]
     CAP[Capability and Profile Validation]
-    ORS[Managed openrouteservice]
+    ORS[HeiGIT-hosted public ORS]
     OSRM[OSRM fallback]
     AUDIT[Constraint audit and confidence]
 
@@ -310,7 +328,7 @@ flowchart LR
 
 | Kontrol | Öneri |
 | --- | --- |
-| API secret | ORS/GraphHopper managed key yalnız backend secret store veya deployment secret içinde tutulmalı; frontend bundle, localStorage ve query string’e konmamalı. |
+| API secret | ORS/GraphHopper provider key yalnız backend secret store veya deployment secret içinde tutulmalı; frontend bundle, localStorage ve query string’e konmamalı. |
 | Rate limit | IP + authenticated user + profile bazlı token bucket; provider quota’sından daha düşük uygulama limiti. Sayısal değerler PoC trafiğiyle belirlenmelidir. |
 | Profil doğrulama | `requiredWidthMeters`, `maximumSlopePercent`, yükseklik, uzunluk, ağırlık, axle load, enum ve boolean alanları finite, pozitif ve ürünce tanımlı üst sınırlarda olmalı. |
 | Koordinat doğrulama | Latitude `[-90,90]`, longitude `[-180,180]`, finite sayı, iki distinct endpoint ve desteklenen ülke/bbox kontrolü. |
@@ -372,6 +390,8 @@ Validation kuralları:
 ```json
 {
   "engine": "openrouteservice",
+  "provider": "openrouteservice",
+  "providerBaseUrlVersion": "api.heigit.org/openrouteservice/v2",
   "engineProfile": "driving-hgv",
   "constraintMode": "partially_constrained",
   "appliedConstraints": [
@@ -405,6 +425,8 @@ Validation kuralları:
   "providerDataVersion": null
 }
 ```
+
+Normalize response veya provider metadata içinde `provider`, `providerBaseUrlVersion` ve `providerDataVersion` alanları tutulmalıdır. Tam base URL’nin kullanıcıya dönmesi zorunlu değildir; backend log/audit tarafında hangi provider endpoint sürümünün kullanıldığı izlenebilir olmalıdır. Secret veya API key hiçbir yanıta ya da loga yazılmamalıdır.
 
 `constraintMode` değerleri yalnız şunlardır:
 
@@ -587,7 +609,7 @@ ORS ile GraphHopper arasındaki dört puanlık fark karar kesinliği değil, haz
 
 ### MVP için önerilen motor
 
-**openrouteservice managed API**, ince bir Road Analyzer backend proxy arkasında.
+**HeiGIT-hosted public openrouteservice API**, ince bir Road Analyzer backend proxy arkasında.
 
 MVP’nin ilk kapsamı:
 
@@ -600,7 +622,7 @@ MVP’nin ilk kapsamı:
 
 ### İkinci tercih
 
-**GraphHopper**, özellikle self-host custom model ile `average_slope`, araç/access encoded values ve profile bazlı weighting ihtiyaçları büyürse. Native wheelchair boşluğu ve managed cloud’da custom encoded value kapsamının doğrulanmamış olması nedeniyle ORS’nin önünde değildir.
+**GraphHopper**, özellikle self-host custom model ile `average_slope`, araç/access encoded values ve profile bazlı weighting ihtiyaçları büyürse. Native wheelchair boşluğu ve hosted cloud’da custom encoded value kapsamının doğrulanmamış olması nedeniyle ORS’nin önünde değildir.
 
 ### Mevcut fallback
 
@@ -651,9 +673,9 @@ Bu Build’de bu mimarinin backend’i yazılmayacaktır; yalnız karar ve sözl
 ### Build 3.2 — Seçilen motorla küçük PoC
 
 - **Amaç:** ORS’nin İstanbul test alanında gerçekten kısıt uyguladığını görmek.
-- **Kapsam:** Tek bölge; karavan, panelvan, wheelchair ve bisikletin sınırlı alanları; gerçek ORS request; mevcut OSRM ile yan yana.
-- **Çıktı:** 10 senaryo matrisi, route geometry, applied/unsupported constraints, data confidence ve p95 ölçümü.
-- **Test:** Saha/OSM audit’i, provider response snapshot, route audit ve no-route/fallback senaryoları.
+- **Kapsam:** Tek bölge; karavan, panelvan, wheelchair ve bisikletin sınırlı alanları; varsayılan `api.heigit.org/openrouteservice/v2` endpoint’i; configurable provider base URL; base URL adapter içinde sabit kodlanmayacak; API key yalnız backend secret; mevcut OSRM ile yan yana.
+- **Çıktı:** 10 senaryo matrisi, route geometry, applied/unsupported constraints, provider metadata, data confidence ve p95 ölçümü.
+- **Test:** Saha/OSM audit’i, provider response snapshot, route audit, endpoint migration smoke testi, deprecated host kullanılmadığını doğrulayan test, no-route/fallback senaryoları ve public API kullanım koşulu/kota/SLA kontrolü.
 - **Go/no-go:** Önerilen 9/10 hard constraint doğruluğu, sıfır silent downgrade, kabul edilebilir p95.
 
 ### Build 3.3 — Frontend entegrasyonu
@@ -703,7 +725,7 @@ Bu Build’de bu mimarinin backend’i yazılmayacaktır; yalnız karar ve sözl
 4. `width` bilinmeyen yol hangi profilde route’a alınabilir; hangi profilde yalnız warning veya block olur?
 5. `est_width` ile ölçülmüş `width` çelişirse hangi kaynak önceliklidir ve kullanıcıya nasıl gösterilir?
 6. ORS public API’nin kabul edilebilir günlük maliyet ve kota bütçesi nedir?
-7. Managed ORS için resmi kullanım koşulları, attribution ve production SLA’sı hangi planla alınacak?
+7. HeiGIT-hosted public ORS için resmi kullanım koşulları, attribution ve production SLA’sı hangi planla alınacak?
 8. İstanbul PoC alanı ve 10 senaryonun saha doğrulamasını kim yapacak?
 9. Backend hangi hosting, auth ve gözlemlenebilirlik standardını kullanacak?
 10. Fallback otomatik mi, yoksa kullanıcı onayı ile mi çalışmalı?
@@ -711,6 +733,7 @@ Bu Build’de bu mimarinin backend’i yazılmayacaktır; yalnız karar ve sözl
 12. ORS public custom model limitation’ı ürünün özel profil hedefini kabul edilebilir ölçüde kısıtlıyor mu?
 13. Trafik belirli bir eşiği aşınca Valhalla self-host’a geçiş için aylık cost/latency eşiği nedir?
 14. Son kullanıcıya “güvenli” yerine “harita verisine göre uygun / bilinmeyen” terminolojisiyle gösterim yapılması ürün ve hukuk ekiplerince onaylanacak mı?
+15. Build 3.2 ve sonraki ortamlarda ORS base URL geçişi, endpoint sürümleme ve gelecekteki provider URL değişiklikleri nasıl yapılandırılacak?
 
 ## 18. Kaynaklar
 
@@ -742,6 +765,7 @@ Bu Build’de bu mimarinin backend’i yazılmayacaktır; yalnız karar ve sözl
 - [ORS system requirements](https://giscience.github.io/openrouteservice/run-instance/system-requirements)
 - [ORS self-host infrastructure](https://giscience.github.io/openrouteservice/run-instance/)
 - [ORS license](https://raw.githubusercontent.com/GIScience/openrouteservice/main/LICENSE)
+- [ORS endpoint migration announcement](https://ask.openrouteservice.org/t/deprecating-api-openrouteservice-org-in-favour-of-api-heigit-org/7912)
 
 ### GraphHopper — resmî
 
