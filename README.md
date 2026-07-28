@@ -56,6 +56,10 @@ Uygulama Karavan, Panelvan / Nakliye, Tekerlekli Sandalye, Bebek Arabası ve Bis
 
 Yol veya rota sonucu profil ölçütlerine göre **Geçer**, **Riskli**, **Geçmez** ya da veri yetersizse **Yetersiz Veri** olarak gösterilir. OSM genişlik etiketi ve yol sınıfından türetilen tahmini genişlik ayrı güven seviyeleriyle değerlendirilir; tahmini genişlik tek başına kesin bir geçiş sonucu üretmez.
 
+### Dar Yol Taraması
+
+Dar Yol Taraması, aktif profili yalnızca genişlik ihtiyacına göre uygular. OSM `width` etiketi, şerit sayısından türetilen genişlik ve yol sınıfı varsayımı ayrı güven kaynakları olarak gösterilir. Bu taramada toplu eğim analizi yapılmaz; genişlik uygun olsa bile eğim bilinmediği için tam **Geçer** sonucu verilmez. Profil değiştiğinde mevcut dar-yol sonuçları yeniden değerlendirilir ve yeni bir API isteği oluşturulmaz.
+
 Profil eşikleri bu sürümün ürün varsayımlarıdır, yasal veya teknik standart değildir. Sonuçlar OSM, yükseklik servisi ve tahmini yol verilerine dayanır; kesin geçiş garantisi vermez.
 
 ## Testler

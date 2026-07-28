@@ -735,6 +735,92 @@ body {
 .route-card.route-wide.active::before { background-color: var(--accent); }
 .route-card.route-wide.active { border-color: var(--accent); background-color: rgba(139, 92, 246, 0.06); }
 
+.narrow-roads-explanation {
+    margin: -4px 0 8px;
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    line-height: 1.45;
+}
+
+.narrow-roads-summary {
+    margin-bottom: 10px;
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.narrow-road-card {
+    gap: 8px;
+}
+
+.narrow-road-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-display);
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.narrow-road-status i {
+    width: 15px;
+    height: 15px;
+}
+
+.narrow-road-status.accessibility-status-fail { color: #f87171; }
+.narrow-road-status.accessibility-status-risk { color: #fbbf24; }
+.narrow-road-status.accessibility-status-unknown { color: var(--text-secondary); }
+
+.narrow-road-meta {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 2px;
+    color: var(--text-secondary);
+    font-size: 0.68rem;
+    line-height: 1.35;
+}
+
+.narrow-road-reasons {
+    margin: 2px 0 0;
+    padding-left: 18px;
+    color: var(--text-secondary);
+    font-size: 0.68rem;
+    line-height: 1.45;
+}
+
+.narrow-road-focus-button {
+    width: 100%;
+    margin-top: 2px;
+    padding: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 0.8rem;
+}
+
+.narrow-road-focus-button i {
+    width: 14px;
+    height: 14px;
+}
+
+.narrow-road-card.accessibility-status-fail {
+    border-left-color: #f87171;
+    background: rgba(239, 68, 68, 0.05);
+}
+
+.narrow-road-card.accessibility-status-risk {
+    border-left-color: #fbbf24;
+    background: rgba(245, 158, 11, 0.05);
+}
+
+.narrow-road-card.accessibility-status-unknown {
+    border-left-color: #9ca3af;
+    background: rgba(156, 163, 175, 0.04);
+}
+
 .route-card-header {
     display: flex;
     justify-content: space-between;
