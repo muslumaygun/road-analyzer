@@ -13,6 +13,7 @@ const {
     createRateLimitedRequestQueue,
     evaluateAccessibility,
     evaluateAdvancedRouteFilters,
+    evaluateNarrowRoadAccessibility,
     formatCoordinateFallback,
     formatWidthConfidenceText,
     findFlattestRouteIndex,
@@ -24,8 +25,11 @@ const {
     parseAccessibilityProfileJson,
     parseNominatimReverseResponse,
     parseRoadWidth,
+    resetNarrowRoadResults,
     resetCalculatedRouteResults,
+    resolveNarrowRoadWidth,
     serializeAccessibilityProfile,
+    summarizeAccessibilityStatuses,
     validateAccessibilityProfile
 } = require('../analysis-utils.js');
 
@@ -753,4 +757,245 @@ test('narrow mode never selects a stale route assessment', () => {
         hasRouteStart: true,
         hasRouteEnd: true
     }), 'none');
+});
+
+test('valid OSM narrow-road width is measured from the width tag', () => {
+    assert.deepEqual(resolveNarrowRoadWidth({ widthTag: '3.5', lanesTag: '2' }), {
+        width: 3.5,
+        lanes: 2,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    });
+});
+
+test('comma decimal narrow-road width is parsed correctly', () => {
+    assert.equal(resolveNarrowRoadWidth({ widthTag: '3,5' }).width, 3.5);
+});
+
+test('invalid width falls back to a valid positive lanes estimate', () => {
+    assert.deepEqual(resolveNarrowRoadWidth({ widthTag: 'unknown', lanesTag: '2' }), {
+        width: 6.5,
+        lanes: 2,
+        widthConfidence: 'estimated',
+        widthSource: 'lanes'
+    });
+});
+
+test('invalid or negative lanes fall back to the highway class', () => {
+    const result = resolveNarrowRoadWidth({
+        widthTag: 'not-a-width',
+        lanesTag: '-1',
+        highwayConfig: { width: 4, lanes: 1 }
+    });
+
+    assert.equal(result.widthConfidence, 'estimated');
+    assert.equal(result.widthSource, 'highway_class');
+    assert.equal(result.width, 4);
+});
+
+test('highway class fallback is estimated and source-labelled', () => {
+    assert.deepEqual(resolveNarrowRoadWidth({
+        highwayConfig: { width: 5.5, lanes: 2 }
+    }), {
+        width: 5.5,
+        lanes: 2,
+        widthConfidence: 'estimated',
+        widthSource: 'highway_class'
+    });
+});
+
+test('missing narrow-road width data returns unknown', () => {
+    assert.deepEqual(resolveNarrowRoadWidth(), {
+        width: null,
+        lanes: null,
+        widthConfidence: 'unknown',
+        widthSource: 'unknown'
+    });
+});
+
+test('invalid OSM width is never labelled as measured', () => {
+    const result = resolveNarrowRoadWidth({ widthTag: '0', lanesTag: '0' });
+
+    assert.notEqual(result.widthConfidence, 'measured');
+    assert.equal(result.widthSource, 'unknown');
+});
+
+test('measured narrow road below the profile requirement fails', () => {
+    const result = evaluateNarrowRoadAccessibility({
+        profile: 'caravan',
+        width: 2.4,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    });
+
+    assert.equal(result.status, 'fail');
+    assert.equal(Number(result.metrics.widthClearance.toFixed(1)), -0.4);
+});
+
+test('measured narrow road in the width risk margin is risk', () => {
+    assert.equal(evaluateNarrowRoadAccessibility({
+        profile: 'caravan',
+        width: 3,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    }).status, 'risk');
+});
+
+test('sufficient estimated narrow-road width remains risk', () => {
+    const result = evaluateNarrowRoadAccessibility({
+        profile: 'caravan',
+        width: 3.5,
+        widthConfidence: 'estimated',
+        widthSource: 'highway_class'
+    });
+
+    assert.equal(result.status, 'risk');
+    assert.equal(result.reasons.includes('Genişlik yol sınıfından tahmin edildi.'), true);
+});
+
+test('sufficient measured width is unknown when narrow-road slope is unavailable', () => {
+    const result = evaluateNarrowRoadAccessibility({
+        profile: 'caravan',
+        width: 3.5,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    });
+
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.reasons.includes('OSM genişlik etiketi profil ihtiyacını karşılıyor.'), true);
+});
+
+test('missing narrow-road width is unknown', () => {
+    const result = evaluateNarrowRoadAccessibility({
+        profile: 'caravan',
+        width: null,
+        widthConfidence: 'unknown',
+        widthSource: 'unknown'
+    });
+
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.metrics.widthClearance, null);
+});
+
+test('narrow-road width failure stays fail despite missing slope', () => {
+    const result = evaluateNarrowRoadAccessibility({
+        profile: getAccessibilityProfile('caravan'),
+        width: 2.4,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    });
+
+    assert.equal(result.status, 'fail');
+    assert.equal(result.reasons.includes('Eğim bu taramada değerlendirilmedi.'), true);
+});
+
+test('unknown narrow-road result has no user-facing score', () => {
+    const result = evaluateNarrowRoadAccessibility({ width: 3.5, widthConfidence: 'measured' });
+
+    assert.equal(result.status, 'unknown');
+    assert.equal(result.score, null);
+});
+
+test('narrow-road reasons are deterministic', () => {
+    const input = {
+        profile: 'caravan',
+        width: 3,
+        widthConfidence: 'estimated',
+        widthSource: 'lanes'
+    };
+
+    assert.deepEqual(
+        evaluateNarrowRoadAccessibility(input).reasons,
+        evaluateNarrowRoadAccessibility(input).reasons
+    );
+});
+
+test('narrow-road evaluation does not mutate its input', () => {
+    const input = {
+        profile: { ...getAccessibilityProfile('caravan') },
+        width: 3.5,
+        widthConfidence: 'measured',
+        widthSource: 'osm_width_tag'
+    };
+    const before = JSON.stringify(input);
+
+    evaluateNarrowRoadAccessibility(input);
+
+    assert.equal(JSON.stringify(input), before);
+});
+
+test('narrow mode refreshes stored road assessments', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'narrow',
+        hasNarrowRoads: true
+    }), 'narrowRoads');
+});
+
+test('narrow mode does not refresh without stored road data', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'narrow',
+        hasNarrowRoads: false
+    }), 'none');
+});
+
+test('route refresh rules remain unchanged when narrow data also exists', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: true,
+        hasRouteStart: true,
+        hasRouteEnd: true,
+        hasNarrowRoads: true
+    }), 'routes');
+});
+
+test('click refresh rules remain unchanged when narrow data also exists', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'click',
+        hasSelectedRoad: true,
+        hasNarrowRoads: true
+    }), 'road');
+});
+
+test('narrow refresh target does not mutate stored road data', () => {
+    const narrowRoadsData = [{ id: 1, width: 3.5 }];
+    const state = { narrowRoadsData };
+
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'narrow',
+        hasNarrowRoads: state.narrowRoadsData.length > 0
+    }), 'narrowRoads');
+    assert.equal(state.narrowRoadsData, narrowRoadsData);
+});
+
+test('narrow-road reset helper clears stored results', () => {
+    const reset = resetNarrowRoadResults({
+        narrowRoadsData: [{ id: 1 }],
+        routeStart: { lat: 41, lng: 29 }
+    });
+
+    assert.deepEqual(reset.narrowRoadsData, []);
+    assert.deepEqual(reset.routeStart, { lat: 41, lng: 29 });
+});
+
+test('narrow-road status summary counts fail risk and unknown', () => {
+    assert.deepEqual(summarizeAccessibilityStatuses([
+        { status: 'fail' },
+        { status: 'risk' },
+        { status: 'risk' },
+        { status: 'unknown' }
+    ]), { fail: 1, risk: 2, unknown: 1, pass: 0 });
+});
+
+test('empty narrow-road status summary contains only zeroes', () => {
+    assert.deepEqual(summarizeAccessibilityStatuses([]), { fail: 0, risk: 0, unknown: 0, pass: 0 });
+});
+
+test('unexpected summary status is handled as unknown', () => {
+    assert.equal(summarizeAccessibilityStatuses([{ status: 'not-a-status' }]).unknown, 1);
+});
+
+test('identical narrow-road evaluations produce an identical summary', () => {
+    const evaluations = [{ status: 'fail' }, { status: 'risk' }, { status: 'unknown' }];
+
+    assert.deepEqual(summarizeAccessibilityStatuses(evaluations), summarizeAccessibilityStatuses(evaluations));
 });

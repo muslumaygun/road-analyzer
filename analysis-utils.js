@@ -119,6 +119,62 @@ function parseRoadWidth(value) {
     return validValues.length > 0 ? Math.min(...validValues) : null;
 }
 
+function parsePositiveLaneCount(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+
+    const lanes = Number(String(value).trim().replace(',', '.'));
+    return Number.isFinite(lanes) && lanes > 0 && lanes <= 100 ? lanes : null;
+}
+
+function resolveNarrowRoadWidth({ widthTag, lanesTag, highwayConfig } = {}) {
+    const taggedWidth = parseRoadWidth(widthTag);
+    const taggedLanes = parsePositiveLaneCount(lanesTag);
+
+    if (taggedWidth !== null) {
+        return {
+            width: taggedWidth,
+            lanes: taggedLanes,
+            widthConfidence: 'measured',
+            widthSource: 'osm_width_tag'
+        };
+    }
+
+    if (taggedLanes !== null) {
+        const estimatedWidth = taggedLanes * 3.25;
+        if (isValidRoadWidth(estimatedWidth)) {
+            return {
+                width: estimatedWidth,
+                lanes: taggedLanes,
+                widthConfidence: 'estimated',
+                widthSource: 'lanes'
+            };
+        }
+    }
+
+    const configuredWidth = highwayConfig && typeof highwayConfig === 'object'
+        ? parseRoadWidth(highwayConfig.width)
+        : null;
+    const configuredLanes = highwayConfig && typeof highwayConfig === 'object'
+        ? parsePositiveLaneCount(highwayConfig.lanes)
+        : null;
+
+    if (configuredWidth !== null) {
+        return {
+            width: configuredWidth,
+            lanes: configuredLanes,
+            widthConfidence: 'estimated',
+            widthSource: 'highway_class'
+        };
+    }
+
+    return {
+        width: null,
+        lanes: null,
+        widthConfidence: 'unknown',
+        widthSource: 'unknown'
+    };
+}
+
 function calculateSlopeStats(segments) {
     let totalDistance = 0;
     let weightedSlopeTotal = 0;
@@ -414,9 +470,108 @@ function evaluateAccessibility({ profile, minWidth, maxAbsSlope, widthConfidence
     };
 }
 
-function getAccessibilityRefreshTarget({ mode, hasSelectedRoad, hasRoutes, hasRouteStart, hasRouteEnd } = {}) {
+function normalizeNarrowRoadWidthSource(widthSource, widthConfidence) {
+    const allowedSources = ['osm_width_tag', 'lanes', 'highway_class', 'unknown'];
+    if (widthConfidence === 'measured') {
+        return widthSource === 'osm_width_tag' ? widthSource : 'osm_width_tag';
+    }
+    if (widthConfidence === 'estimated') {
+        return widthSource === 'lanes' || widthSource === 'highway_class'
+            ? widthSource
+            : 'highway_class';
+    }
+    return allowedSources.includes(widthSource) && widthSource === 'unknown' ? widthSource : 'unknown';
+}
+
+function getNarrowRoadWidthReasonPrefix(widthSource) {
+    if (widthSource === 'osm_width_tag') return 'OSM genişlik etiketi';
+    if (widthSource === 'lanes') return 'Şerit sayısından tahmin edilen genişlik';
+    if (widthSource === 'highway_class') return 'Yol sınıfından tahmin edilen genişlik';
+    return 'Genişlik';
+}
+
+function getNarrowRoadEstimatedWidthReason(widthSource) {
+    if (widthSource === 'lanes') return 'Genişlik şerit sayısından tahmin edildi.';
+    if (widthSource === 'highway_class') return 'Genişlik yol sınıfından tahmin edildi.';
+    return 'Genişlik yol veya şerit bilgisinden tahmin edildi.';
+}
+
+function evaluateNarrowRoadAccessibility({ profile, width, widthConfidence, widthSource } = {}) {
+    const profileId = typeof profile === 'string' ? profile : profile && profile.id;
+    const profileObject = profile && typeof profile === 'object' && !Array.isArray(profile) ? profile : undefined;
+    const safeProfile = getAccessibilityProfile(profileId, profileObject);
+    const numericWidth = finiteAccessibilityNumber(width);
+    const validWidth = numericWidth !== null && isValidRoadWidth(numericWidth);
+    const confidence = validWidth
+        ? normalizeWidthConfidence(widthConfidence, true)
+        : 'unknown';
+    const source = normalizeNarrowRoadWidthSource(widthSource, confidence);
+    const widthClearance = validWidth ? numericWidth - safeProfile.requiredWidth : null;
+    const reasons = [];
+    let status = 'unknown';
+
+    if (!validWidth || confidence === 'unknown') {
+        reasons.push('Genişlik verisi yok.');
+    } else if (widthClearance < 0) {
+        reasons.push(
+            `${getNarrowRoadWidthReasonPrefix(source)} profil ihtiyacından ${formatAccessibilityNumber(Math.abs(widthClearance))} m daha dar.`
+        );
+        status = 'fail';
+    } else if (widthClearance < safeProfile.riskWidthMargin) {
+        reasons.push(`Genişlik güvenlik payı yalnızca ${formatAccessibilityNumber(widthClearance)} m.`);
+        status = 'risk';
+    } else if (confidence === 'estimated') {
+        reasons.push(getNarrowRoadEstimatedWidthReason(source));
+        status = 'risk';
+    } else {
+        reasons.push('OSM genişlik etiketi profil ihtiyacını karşılıyor.');
+        status = 'unknown';
+    }
+
+    reasons.push('Eğim bu taramada değerlendirilmedi.');
+
+    return {
+        status,
+        score: status === 'unknown'
+            ? null
+            : calculateAccessibilityScore({
+                profile: safeProfile,
+                minWidth: numericWidth,
+                maxAbsSlope: null,
+                widthConfidence: confidence
+            }),
+        reasons,
+        widthConfidence: confidence,
+        widthSource: source,
+        metrics: {
+            widthClearance
+        }
+    };
+}
+
+function summarizeAccessibilityStatuses(evaluations) {
+    const summary = { fail: 0, risk: 0, unknown: 0, pass: 0 };
+    for (const evaluation of Array.isArray(evaluations) ? evaluations : []) {
+        if (!evaluation || typeof evaluation !== 'object') continue;
+        const status = ['fail', 'risk', 'unknown', 'pass'].includes(evaluation.status)
+            ? evaluation.status
+            : 'unknown';
+        summary[status] += 1;
+    }
+    return summary;
+}
+
+function getAccessibilityRefreshTarget({
+    mode,
+    hasSelectedRoad,
+    hasRoutes,
+    hasRouteStart,
+    hasRouteEnd,
+    hasNarrowRoads
+} = {}) {
     if (mode === 'click' && hasSelectedRoad) return 'road';
     if (mode === 'route' && hasRoutes && hasRouteStart && hasRouteEnd) return 'routes';
+    if (mode === 'narrow' && hasNarrowRoads) return 'narrowRoads';
     return 'none';
 }
 
@@ -425,6 +580,13 @@ function resetCalculatedRouteResults(state = {}) {
         ...state,
         routesData: [],
         selectedRouteIndex: 0
+    };
+}
+
+function resetNarrowRoadResults(state = {}) {
+    return {
+        ...state,
+        narrowRoadsData: []
     };
 }
 
@@ -591,6 +753,7 @@ if (typeof module !== 'undefined' && module.exports) {
         DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
         evaluateAccessibility,
         evaluateAdvancedRouteFilters,
+        evaluateNarrowRoadAccessibility,
         formatCoordinateFallback,
         formatWidthConfidenceText,
         findFlattestRouteIndex,
@@ -602,8 +765,11 @@ if (typeof module !== 'undefined' && module.exports) {
         parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
         parseRoadWidth,
+        resetNarrowRoadResults,
         resetCalculatedRouteResults,
+        resolveNarrowRoadWidth,
         serializeAccessibilityProfile,
+        summarizeAccessibilityStatuses,
         validateAccessibilityProfile
     };
 } else {
@@ -617,6 +783,7 @@ if (typeof module !== 'undefined' && module.exports) {
         DEFAULT_CUSTOM_ACCESSIBILITY_PROFILE,
         evaluateAccessibility,
         evaluateAdvancedRouteFilters,
+        evaluateNarrowRoadAccessibility,
         formatCoordinateFallback,
         formatWidthConfidenceText,
         findFlattestRouteIndex,
@@ -628,8 +795,11 @@ if (typeof module !== 'undefined' && module.exports) {
         parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
         parseRoadWidth,
+        resetNarrowRoadResults,
         resetCalculatedRouteResults,
+        resolveNarrowRoadWidth,
         serializeAccessibilityProfile,
+        summarizeAccessibilityStatuses,
         validateAccessibilityProfile
     });
 }

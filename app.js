@@ -62,6 +62,19 @@ const WIDTH_CONFIDENCE_LABELS = {
     unknown: 'Genişlik verisi yok'
 };
 
+const NARROW_ROAD_WIDTH_SOURCE_LABELS = {
+    osm_width_tag: 'OSM genişlik etiketi',
+    lanes: 'Şerit sayısından tahmin',
+    highway_class: 'Yol sınıfından tahmin',
+    unknown: 'Genişlik verisi yok'
+};
+
+const NARROW_ROAD_STATUS_COLORS = {
+    fail: '#f87171',
+    risk: '#fbbf24',
+    unknown: '#9ca3af'
+};
+
 const appState = {
     provider: 'osm', // 'osm' or 'google'
     googleApiKey: '',
@@ -86,10 +99,12 @@ const appState = {
     // Chart
     elevationChart: null,
     chartHoverMarker: null,
+    narrowRoadInfoWindow: null,
     
     // Calculated Routes
     routesData: [],
     selectedRouteIndex: 0,
+    narrowRoadsData: [],
     
     // Active selection metadata
     selectedRoadInfo: null,
@@ -353,7 +368,8 @@ function refreshAccessibilityAssessments() {
         hasSelectedRoad: Boolean(appState.selectedRoadInfo && Array.isArray(appState.selectedRoadInfo.segments)),
         hasRoutes: appState.routesData.length > 0,
         hasRouteStart: Boolean(appState.routeStart),
-        hasRouteEnd: Boolean(appState.routeEnd)
+        hasRouteEnd: Boolean(appState.routeEnd),
+        hasNarrowRoads: appState.narrowRoadsData.length > 0
     });
 
     if (target === 'road') {
@@ -389,6 +405,12 @@ function refreshAccessibilityAssessments() {
             surface: 'Asfalt / Karışık',
             maxspeed: 'Değişken'
         }, true);
+        return;
+    }
+
+    if (target === 'narrowRoads') {
+        renderNarrowRoadMapGraphics(appState.narrowRoadsData);
+        renderNarrowRoadResults(appState.narrowRoadsData);
     }
 }
 
@@ -2327,21 +2349,229 @@ function hideFullscreenLoader() {
 function clearNarrowRoadsAnalysis() {
     clearPolylines();
     clearMarkers();
+    const resetState = resetNarrowRoadResults(appState);
+    appState.narrowRoadsData = resetState.narrowRoadsData;
+    if (appState.narrowRoadInfoWindow) {
+        appState.narrowRoadInfoWindow.close();
+    }
     document.getElementById('narrow-roads-container').style.display = 'none';
-    document.getElementById('narrow-roads-list').innerHTML = '';
+    document.getElementById('narrow-roads-list').replaceChildren();
+    const summary = document.getElementById('narrow-roads-summary');
+    if (summary) summary.replaceChildren();
+}
+
+function formatNarrowRoadWidth(width) {
+    return Number.isFinite(width) && width > 0 ? `${formatProfileNumber(width)} m` : 'Veri yok';
+}
+
+function getNarrowRoadEvaluation(road) {
+    return evaluateNarrowRoadAccessibility({
+        profile: getActiveAccessibilityProfile(),
+        width: road && road.width,
+        widthConfidence: road && road.widthConfidence,
+        widthSource: road && road.widthSource
+    });
+}
+
+function createNarrowRoadTooltipElement(road, evaluation) {
+    const tooltip = document.createElement('div');
+    tooltip.className = 'narrow-road-tooltip';
+    tooltip.appendChild(createSafeTextElement(document, 'strong', road.name || 'İsimsiz Yol'));
+    tooltip.appendChild(createSafeTextElement(document, 'div', `Genişlik: ${formatNarrowRoadWidth(road.width)}`));
+    tooltip.appendChild(createSafeTextElement(
+        document,
+        'div',
+        `Profil: ${ACCESSIBILITY_STATUS_LABELS[evaluation.status] || ACCESSIBILITY_STATUS_LABELS.unknown}`
+    ));
+    return tooltip;
+}
+
+function showNarrowRoadGoogleTooltip(position, road, evaluation) {
+    if (!window.google || !google.maps || !appState.googleMapInstance) return;
+    if (!appState.narrowRoadInfoWindow) appState.narrowRoadInfoWindow = new google.maps.InfoWindow();
+    appState.narrowRoadInfoWindow.setContent(createNarrowRoadTooltipElement(road, evaluation));
+    appState.narrowRoadInfoWindow.setPosition(position);
+    appState.narrowRoadInfoWindow.open(appState.googleMapInstance);
+}
+
+function renderNarrowRoadMapGraphics(roads = []) {
+    clearPolylines();
+    clearMarkers();
+    if (appState.narrowRoadInfoWindow) appState.narrowRoadInfoWindow.close();
+
+    const safeRoads = Array.isArray(roads) ? roads : [];
+    safeRoads.forEach((road, index) => {
+        const evaluation = getNarrowRoadEvaluation(road);
+        const color = NARROW_ROAD_STATUS_COLORS[evaluation.status] || NARROW_ROAD_STATUS_COLORS.unknown;
+        const weight = 6;
+        const segments = Array.isArray(road.segments) ? road.segments : [];
+
+        if (appState.provider === 'google' && appState.googleMapInstance) {
+            segments.forEach(segment => {
+                const poly = new google.maps.Polyline({
+                    path: [
+                        { lat: segment.p1.lat, lng: segment.p1.lng },
+                        { lat: segment.p2.lat, lng: segment.p2.lng }
+                    ],
+                    strokeColor: color,
+                    strokeOpacity: 0.9,
+                    strokeWeight: weight,
+                    map: appState.googleMapInstance
+                });
+                poly.addListener('click', () => showNarrowRoadGoogleTooltip(segment.p2, road, evaluation));
+                appState.mapPolylines.push(poly);
+            });
+
+            const centerIndex = Math.floor((road.coordinates || []).length / 2);
+            const centerCoord = (road.coordinates || [])[centerIndex];
+            if (!centerCoord) return;
+            const marker = new google.maps.Marker({
+                position: centerCoord,
+                map: appState.googleMapInstance,
+                label: { text: String(index + 1), color: 'white', fontWeight: 'bold' },
+                title: `${road.name || 'İsimsiz Yol'} · ${formatNarrowRoadWidth(road.width)} · ${ACCESSIBILITY_STATUS_LABELS[evaluation.status]}`
+            });
+            marker.addListener('click', () => showNarrowRoadGoogleTooltip(centerCoord, road, evaluation));
+            appState.mapMarkers.push(marker);
+        } else if (appState.leafletMapInstance) {
+            segments.forEach(segment => {
+                const poly = L.polyline([
+                    [segment.p1.lat, segment.p1.lng],
+                    [segment.p2.lat, segment.p2.lng]
+                ], {
+                    color,
+                    weight,
+                    opacity: 0.95,
+                    dashArray: '5, 8'
+                }).addTo(appState.leafletMapInstance);
+
+                poly.bindTooltip(createNarrowRoadTooltipElement(road, evaluation), { sticky: true });
+                appState.mapPolylines.push(poly);
+            });
+
+            const centerIndex = Math.floor((road.coordinates || []).length / 2);
+            const centerCoord = (road.coordinates || [])[centerIndex];
+            if (!centerCoord) return;
+            const marker = L.circleMarker([centerCoord.lat, centerCoord.lng], {
+                radius: 12,
+                fillColor: color,
+                color: '#fff',
+                weight: 2,
+                fillOpacity: 1
+            }).addTo(appState.leafletMapInstance);
+
+            marker.bindTooltip(String(index + 1), {
+                permanent: true,
+                direction: 'center',
+                className: 'leaflet-marker-label'
+            }).openTooltip();
+            marker.bindPopup(createNarrowRoadTooltipElement(road, evaluation));
+            appState.mapMarkers.push(marker);
+        }
+    });
+}
+
+function renderNarrowRoadResults(roads = []) {
+    const listContainer = document.getElementById('narrow-roads-list');
+    const container = document.getElementById('narrow-roads-container');
+    if (!listContainer || !container) return;
+
+    const safeRoads = Array.isArray(roads) ? roads : [];
+    const evaluations = safeRoads.map(getNarrowRoadEvaluation);
+    const summary = summarizeAccessibilityStatuses(evaluations);
+    const summaryElement = document.getElementById('narrow-roads-summary');
+
+    listContainer.replaceChildren();
+    if (summaryElement) {
+        summaryElement.textContent = `${summary.fail} Geçmez · ${summary.risk} Riskli · ${summary.unknown} Yetersiz Veri`;
+    }
+
+    const profile = getActiveAccessibilityProfile();
+    safeRoads.forEach((road, index) => {
+        const evaluation = evaluations[index];
+        const status = evaluation.status;
+        const color = NARROW_ROAD_STATUS_COLORS[status] || NARROW_ROAD_STATUS_COLORS.unknown;
+        const card = document.createElement('article');
+        card.className = `route-card narrow-road-card ${getAccessibilityStatusClass(status)}`;
+        card.style.borderLeftColor = color;
+
+        const header = document.createElement('div');
+        header.className = 'route-card-header';
+        const rankBadge = createRouteBadge(`#${index + 1}`, 'narrow-road-rank');
+        rankBadge.style.color = color;
+        rankBadge.style.backgroundColor = `${color}22`;
+        const roadName = createSafeTextElement(document, 'span', road.name || 'İsimsiz Yol', 'route-name');
+        header.appendChild(rankBadge);
+        header.appendChild(roadName);
+        card.appendChild(header);
+
+        const statusRow = document.createElement('div');
+        statusRow.className = `narrow-road-status ${getAccessibilityStatusClass(status)}`;
+        statusRow.appendChild(createLucideIcon(ACCESSIBILITY_STATUS_ICONS[status] || ACCESSIBILITY_STATUS_ICONS.unknown));
+        statusRow.appendChild(createSafeTextElement(
+            document,
+            'span',
+            `${ACCESSIBILITY_STATUS_LABELS[status] || ACCESSIBILITY_STATUS_LABELS.unknown} · ${profile.name}`
+        ));
+        card.appendChild(statusRow);
+
+        const meta = document.createElement('div');
+        meta.className = 'route-card-meta narrow-road-meta';
+        meta.appendChild(createNarrowRoadMetric(
+            'scaling',
+            'Genişlik',
+            formatNarrowRoadWidth(road.width),
+            color
+        ));
+        meta.appendChild(createNarrowRoadMetric(
+            'database',
+            'Kaynak',
+            NARROW_ROAD_WIDTH_SOURCE_LABELS[evaluation.widthSource] || NARROW_ROAD_WIDTH_SOURCE_LABELS.unknown,
+            '#e5e7eb'
+        ));
+        card.appendChild(meta);
+
+        const reasons = document.createElement('ul');
+        reasons.className = 'narrow-road-reasons';
+        (Array.isArray(evaluation.reasons) ? evaluation.reasons : []).slice(0, 2).forEach(reason => {
+            reasons.appendChild(createSafeTextElement(document, 'li', reason));
+        });
+        card.appendChild(reasons);
+
+        const focusButton = document.createElement('button');
+        focusButton.type = 'button';
+        focusButton.className = 'btn btn-secondary narrow-road-focus-button';
+        focusButton.appendChild(createLucideIcon('eye'));
+        focusButton.appendChild(document.createTextNode(' Haritada Odaklan'));
+        focusButton.addEventListener('click', event => {
+            event.stopPropagation();
+            fitMapBounds(Array.isArray(road.coordinates) ? road.coordinates : []);
+        });
+        card.appendChild(focusButton);
+
+        card.addEventListener('click', event => {
+            if (event.target.closest('button')) return;
+            event.stopPropagation();
+            fitMapBounds(Array.isArray(road.coordinates) ? road.coordinates : []);
+        });
+        listContainer.appendChild(card);
+    });
+
+    container.style.display = 'block';
+    if (window.lucide) window.lucide.createIcons();
 }
 
 async function findNarrowRoadsInViewport() {
     clearNarrowRoadsAnalysis();
-    
+
     if (!appState.map) {
         alert("Harita hazır değil.");
         return;
     }
-    
+
     let zoom = 15;
     let south, west, north, east;
-    
+
     if (appState.provider === 'google' && appState.googleMapInstance) {
         zoom = appState.googleMapInstance.getZoom();
         const bounds = appState.googleMapInstance.getBounds();
@@ -2361,231 +2591,96 @@ async function findNarrowRoadsInViewport() {
         north = bounds.getNorth();
         east = bounds.getEast();
     }
-    
+
     if (zoom < 14) {
         alert("Lütfen dar yolları analiz etmek için haritaya biraz daha yakınlaşın (en az sokak düzeyinde).");
         return;
     }
-    
+
     const analyzeBtn = document.getElementById('find-narrow-roads-btn');
     const originalHtml = analyzeBtn.innerHTML;
     analyzeBtn.disabled = true;
     analyzeBtn.innerHTML = `<i class="animate-spin" data-lucide="loader" style="animation: spin 1s linear infinite;"></i> Analiz Ediliyor...`;
     if (window.lucide) window.lucide.createIcons();
-    
+
     try {
-        // Query to get ways inside current bounding box
-        // Limit query to standard residential, neighborhood, and service roads for cleaner results
+        // Keep the existing viewport query and the six narrowest result approach.
         const query = `[out:json][timeout:25];(way(${south},${west},${north},${east})["highway"~"^tertiary$|^residential$|^living_street$|^service$|^unclassified$"];);out geom;`;
-        
         const data = await fetchFromOverpass(query);
-        
+
         if (!data.elements || data.elements.length === 0) {
             alert("Bu bölgede analiz edilebilecek yol bulunamadı.");
             analyzeBtn.disabled = false;
             analyzeBtn.innerHTML = originalHtml;
             return;
         }
-        
-        // Group ways by name and resolve their physical widths
+
         const roadsMap = {};
-        
         data.elements.forEach(way => {
             if (way.type !== 'way' || !way.geometry || way.geometry.length < 2) return;
-            
+
             const tags = way.tags || {};
-            const highway = tags.highway || 'residential';
-            
-            // Skip link roads and major highways to focus on actual neighborhood/residential roads
+            const highway = typeof tags.highway === 'string' ? tags.highway : 'unknown';
             if (highway.includes('_link') || ['motorway', 'trunk', 'primary', 'secondary'].includes(highway)) return;
-            
+
             const name = tags.name || tags.ref || "İsimsiz Yol";
-            
-            // Width resolution
-            let width = 6.0; // Default
-            let lanes = 1;
-            
-            const highwayConfig = CONFIG.HIGHWAY_WIDTHS[highway] || CONFIG.HIGHWAY_WIDTHS.residential;
-            
-            if (tags.width) {
-                const parsedWidth = parseRoadWidth(tags.width);
-                if (parsedWidth !== null) width = parsedWidth;
-            } else if (tags.lanes) {
-                const parsedLanes = parseInt(tags.lanes);
-                if (!isNaN(parsedLanes)) {
-                    lanes = parsedLanes;
-                    width = lanes * 3.25;
-                }
-            } else {
-                width = highwayConfig.width;
-                lanes = highwayConfig.lanes;
-            }
-            
-            // Format coordinates
-            const coords = way.geometry.map(p => ({ lat: p.lat, lng: p.lon }));
-            
-            // Group segments by name (and width if we want to differentiate segments of same street)
-            const key = `${name}_${width.toFixed(1)}`;
-            
+            const highwayConfig = CONFIG.HIGHWAY_WIDTHS[highway] || null;
+            const widthInfo = resolveNarrowRoadWidth({
+                widthTag: tags.width,
+                lanesTag: tags.lanes,
+                highwayConfig
+            });
+            const coords = way.geometry.map(point => ({ lat: point.lat, lng: point.lon }));
+            const widthKey = widthInfo.width === null ? 'unknown' : widthInfo.width.toFixed(1);
+            const key = `${name}_${widthKey}_${widthInfo.widthSource}`;
+
             if (!roadsMap[key]) {
                 roadsMap[key] = {
-                    name: name,
-                    width: width,
-                    highway: highway,
-                    highwayLabel: highwayConfig.label,
+                    id: way.id,
+                    name,
+                    width: widthInfo.width,
+                    widthConfidence: widthInfo.widthConfidence,
+                    widthSource: widthInfo.widthSource,
+                    lanes: widthInfo.lanes,
+                    highway,
+                    highwayLabel: highwayConfig && highwayConfig.label ? highwayConfig.label : 'Bilinmeyen yol sınıfı',
                     surface: tags.surface || "Belirtilmemiş",
                     maxspeed: tags.maxspeed || "Belirtilmemiş",
+                    slopeAvailable: false,
+                    maxAbsSlope: null,
                     segments: [],
                     coordinates: []
                 };
             }
-            
-            // Add segments
+
             for (let i = 0; i < coords.length - 1; i++) {
                 roadsMap[key].segments.push({
                     p1: coords[i],
-                    p2: coords[i+1],
-                    distance: haversineDistance(coords[i], coords[i+1]),
-                    slope: 0 // Mock slope since we don't fetch elevation for all
+                    p2: coords[i + 1],
+                    distance: haversineDistance(coords[i], coords[i + 1]),
+                    slope: null
                 });
             }
             roadsMap[key].coordinates.push(...coords);
         });
-        
-        // Convert to array and sort by width ascending (narrowest first)
-        const sortedRoads = Object.values(roadsMap).sort((a, b) => a.width - b.width);
-        
-        // Take top 6 narrowest roads
+
+        const sortedRoads = Object.values(roadsMap).sort((first, second) => {
+            if (first.width === null && second.width !== null) return 1;
+            if (first.width !== null && second.width === null) return -1;
+            return (first.width ?? Infinity) - (second.width ?? Infinity);
+        });
         const narrowestRoads = sortedRoads.slice(0, 6);
-        
+
         if (narrowestRoads.length === 0) {
             alert("Bölgede yol tespit edilemedi.");
             analyzeBtn.disabled = false;
             analyzeBtn.innerHTML = originalHtml;
             return;
         }
-        
-        // Clear old graphics
-        clearPolylines();
-        
-        // Draw narrow roads on map with a distinct pulsing style (bright violet/purple)
-        narrowestRoads.forEach((road, index) => {
-            // Draw path line on map
-            const color = '#a855f7'; // Violet/Purple
-            const weight = 6;
-            
-            if (appState.provider === 'google' && appState.googleMapInstance) {
-                road.segments.forEach(seg => {
-                    const poly = new google.maps.Polyline({
-                        path: [
-                            { lat: seg.p1.lat, lng: seg.p1.lng },
-                            { lat: seg.p2.lat, lng: seg.p2.lng }
-                        ],
-                        strokeColor: color,
-                        strokeOpacity: 0.9,
-                        strokeWeight: weight,
-                        map: appState.googleMapInstance
-                    });
-                    appState.mapPolylines.push(poly);
-                });
-                
-                // Add marker with label in center
-                const centerIdx = Math.floor(road.coordinates.length / 2);
-                const centerCoord = road.coordinates[centerIdx];
-                const marker = new google.maps.Marker({
-                    position: centerCoord,
-                    map: appState.googleMapInstance,
-                    label: { text: (index + 1).toString(), color: 'white', fontWeight: 'bold' },
-                    title: `${road.name} (${road.width.toFixed(1)}m)`
-                });
-                appState.mapMarkers.push(marker);
-                
-            } else if (appState.leafletMapInstance) {
-                road.segments.forEach(seg => {
-                    const poly = L.polyline([
-                        [seg.p1.lat, seg.p1.lng],
-                        [seg.p2.lat, seg.p2.lng]
-                    ], {
-                        color: color,
-                        weight: weight,
-                        opacity: 0.95,
-                        dashArray: '5, 8'
-                    }).addTo(appState.leafletMapInstance);
-                    
-                    poly.bindTooltip(createSafeTextElement(document, 'span', `${road.name} (${road.width.toFixed(1)}m)`), {
-                        sticky: true
-                    });
-                    
-                    appState.mapPolylines.push(poly);
-                });
-                
-                // Add circle marker at the center
-                const centerIdx = Math.floor(road.coordinates.length / 2);
-                const centerCoord = road.coordinates[centerIdx];
-                const marker = L.circleMarker([centerCoord.lat, centerCoord.lng], {
-                    radius: 12,
-                    fillColor: '#8b5cf6',
-                    color: '#fff',
-                    weight: 2,
-                    fillOpacity: 1
-                }).addTo(appState.leafletMapInstance);
-                
-                marker.bindTooltip((index + 1).toString(), {
-                    permanent: true,
-                    direction: 'center',
-                    className: 'leaflet-marker-label'
-                }).openTooltip();
-                
-                appState.mapMarkers.push(marker);
-            }
-        });
-        
-        // Generate list UI in sidebar
-        const listContainer = document.getElementById('narrow-roads-list');
-        listContainer.innerHTML = '';
-        
-        narrowestRoads.forEach((road, index) => {
-            const card = document.createElement('div');
-            card.className = 'route-card';
-            card.style.cssText = 'border-left: 4px solid #a855f7; margin-bottom: 8px; cursor: pointer;';
 
-            const header = document.createElement('div');
-            header.className = 'route-card-header';
-            const rankBadge = createRouteBadge(`#${index + 1}`);
-            rankBadge.style.backgroundColor = 'rgba(168, 85, 247, 0.15)';
-            rankBadge.style.color = '#c084fc';
-            const roadName = createSafeTextElement(document, 'span', road.name, 'route-name');
-            roadName.style.fontWeight = '600';
-            header.appendChild(rankBadge);
-            header.appendChild(roadName);
-            card.appendChild(header);
-
-            const meta = document.createElement('div');
-            meta.className = 'route-card-meta';
-            meta.style.cssText = 'margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;';
-            meta.appendChild(createNarrowRoadMetric('scaling', 'Tahmini genişlik', `${road.width.toFixed(1)}m`, '#a855f7'));
-            meta.appendChild(createNarrowRoadMetric('info', 'Tip', road.highwayLabel, '#fff'));
-            card.appendChild(meta);
-
-            const focusButton = document.createElement('button');
-            focusButton.className = 'btn btn-secondary';
-            focusButton.style.cssText = 'width: 100%; margin-top: 8px; padding: 6px; font-size: 0.8rem; display: flex; align-items: center; justify-content: center; gap: 4px;';
-            focusButton.appendChild(createLucideIcon('eye'));
-            focusButton.appendChild(document.createTextNode(' Haritada Odaklan'));
-            card.appendChild(focusButton);
-            
-            // Add click event to focus
-            card.addEventListener('click', (e) => {
-                e.stopPropagation();
-                fitMapBounds(road.coordinates);
-            });
-            
-            listContainer.appendChild(card);
-        });
-        
-        document.getElementById('narrow-roads-container').style.display = 'block';
-        if (window.lucide) window.lucide.createIcons();
-        
+        appState.narrowRoadsData = narrowestRoads;
+        renderNarrowRoadMapGraphics(appState.narrowRoadsData);
+        renderNarrowRoadResults(appState.narrowRoadsData);
     } catch (err) {
         console.error(err);
         alert("Dar yollar analiz edilirken hata oluştu: " + err.message);
