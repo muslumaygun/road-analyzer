@@ -62,6 +62,10 @@ Dar Yol Taraması, aktif profili yalnızca genişlik ihtiyacına göre uygular. 
 
 Profil eşikleri bu sürümün ürün varsayımlarıdır, yasal veya teknik standart değildir. Sonuçlar OSM, yükseklik servisi ve tahmini yol verilerine dayanır; kesin geçiş garantisi vermez.
 
+## Mimari Karar Belgeleri
+
+Build 3 kısıtlı rota mimarisi araştırması için [Build 3 — Gerçek Kısıtlı Rota Üretimi Mimari Karar Raporu](docs/Build3_Routing_Architecture_Decision.md) belgesine bakın.
+
 ## Testler
 
 Saf analiz yardımcıları Node'un yerleşik test sistemiyle çalıştırılabilir:
