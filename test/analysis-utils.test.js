@@ -24,6 +24,7 @@ const {
     parseAccessibilityProfileJson,
     parseNominatimReverseResponse,
     parseRoadWidth,
+    resetCalculatedRouteResults,
     serializeAccessibilityProfile,
     validateAccessibilityProfile
 } = require('../analysis-utils.js');
@@ -540,7 +541,9 @@ test('route mode refresh target wins over a stale selected road', () => {
     assert.equal(getAccessibilityRefreshTarget({
         mode: 'route',
         hasSelectedRoad: true,
-        hasRoutes: true
+        hasRoutes: true,
+        hasRouteStart: true,
+        hasRouteEnd: true
     }), 'routes');
 });
 
@@ -646,4 +649,108 @@ test('unknown width confidence text does not invent a measurement', () => {
         minWidth: null,
         maxWidth: null
     }), 'Genişlik verisi yok');
+});
+
+test('route refresh target is none when the start point is missing', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: true,
+        hasRouteStart: false,
+        hasRouteEnd: true
+    }), 'none');
+});
+
+test('route refresh target is none when the end point is missing', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: true,
+        hasRouteStart: true,
+        hasRouteEnd: false
+    }), 'none');
+});
+
+test('route refresh target is routes only with both route points', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: true,
+        hasRouteStart: true,
+        hasRouteEnd: true
+    }), 'routes');
+});
+
+test('stale route data without a current route context is not refreshed', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: true,
+        hasRouteStart: false,
+        hasRouteEnd: false
+    }), 'none');
+});
+
+test('route result reset clears calculated routes', () => {
+    const reset = resetCalculatedRouteResults({
+        routesData: [{ name: 'old route' }],
+        selectedRouteIndex: 2
+    });
+
+    assert.deepEqual(reset.routesData, []);
+});
+
+test('route result reset returns the selected route index to zero', () => {
+    const reset = resetCalculatedRouteResults({
+        routesData: [{ name: 'old route' }],
+        selectedRouteIndex: 3
+    });
+
+    assert.equal(reset.selectedRouteIndex, 0);
+});
+
+test('route result reset preserves route start and end points', () => {
+    const routeStart = { lat: 41, lng: 29 };
+    const routeEnd = { lat: 41.1, lng: 29.1 };
+    const reset = resetCalculatedRouteResults({
+        routesData: [{ name: 'old route' }],
+        selectedRouteIndex: 1,
+        routeStart,
+        routeEnd
+    });
+
+    assert.equal(reset.routeStart, routeStart);
+    assert.equal(reset.routeEnd, routeEnd);
+});
+
+test('active route refresh context keeps route data available', () => {
+    const routesData = [{ name: 'active route' }];
+    const state = {
+        routesData,
+        routeStart: { lat: 41, lng: 29 },
+        routeEnd: { lat: 41.1, lng: 29.1 }
+    };
+
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'route',
+        hasRoutes: state.routesData.length > 0,
+        hasRouteStart: Boolean(state.routeStart),
+        hasRouteEnd: Boolean(state.routeEnd)
+    }), 'routes');
+    assert.equal(state.routesData, routesData);
+});
+
+test('click mode still selects the current road assessment', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'click',
+        hasSelectedRoad: true,
+        hasRoutes: true,
+        hasRouteStart: false,
+        hasRouteEnd: false
+    }), 'road');
+});
+
+test('narrow mode never selects a stale route assessment', () => {
+    assert.equal(getAccessibilityRefreshTarget({
+        mode: 'narrow',
+        hasRoutes: true,
+        hasRouteStart: true,
+        hasRouteEnd: true
+    }), 'none');
 });

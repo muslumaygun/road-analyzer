@@ -414,10 +414,18 @@ function evaluateAccessibility({ profile, minWidth, maxAbsSlope, widthConfidence
     };
 }
 
-function getAccessibilityRefreshTarget({ mode, hasSelectedRoad, hasRoutes } = {}) {
+function getAccessibilityRefreshTarget({ mode, hasSelectedRoad, hasRoutes, hasRouteStart, hasRouteEnd } = {}) {
     if (mode === 'click' && hasSelectedRoad) return 'road';
-    if (mode === 'route' && hasRoutes) return 'routes';
+    if (mode === 'route' && hasRoutes && hasRouteStart && hasRouteEnd) return 'routes';
     return 'none';
+}
+
+function resetCalculatedRouteResults(state = {}) {
+    return {
+        ...state,
+        routesData: [],
+        selectedRouteIndex: 0
+    };
 }
 
 function evaluateAdvancedRouteFilters({ minWidth, maxAbsSlope, minWidthFilter, maxSlopeFilter } = {}) {
@@ -594,6 +602,7 @@ if (typeof module !== 'undefined' && module.exports) {
         parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
         parseRoadWidth,
+        resetCalculatedRouteResults,
         serializeAccessibilityProfile,
         validateAccessibilityProfile
     };
@@ -619,6 +628,7 @@ if (typeof module !== 'undefined' && module.exports) {
         parseAccessibilityProfileJson,
         parseNominatimReverseResponse,
         parseRoadWidth,
+        resetCalculatedRouteResults,
         serializeAccessibilityProfile,
         validateAccessibilityProfile
     });

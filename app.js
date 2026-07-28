@@ -351,7 +351,9 @@ function refreshAccessibilityAssessments() {
     const target = getAccessibilityRefreshTarget({
         mode: appState.mode,
         hasSelectedRoad: Boolean(appState.selectedRoadInfo && Array.isArray(appState.selectedRoadInfo.segments)),
-        hasRoutes: appState.routesData.length > 0
+        hasRoutes: appState.routesData.length > 0,
+        hasRouteStart: Boolean(appState.routeStart),
+        hasRouteEnd: Boolean(appState.routeEnd)
     });
 
     if (target === 'road') {
@@ -1335,6 +1337,12 @@ function removeLoadingMarker() {
 
 async function calculateRoutes() {
     if (!appState.routeStart || !appState.routeEnd) return;
+
+    const resetState = resetCalculatedRouteResults(appState);
+    appState.routesData = resetState.routesData;
+    appState.selectedRouteIndex = resetState.selectedRouteIndex;
+    document.getElementById('route-alternatives-container').style.display = 'none';
+    hideStats();
     
     clearPolylines();
     showFullscreenLoader();
